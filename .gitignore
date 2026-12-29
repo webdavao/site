@@ -1,0 +1,8 @@
+bin/
+.env
+.DS_Store
+server/pb_data/
+server/pb_public/
+web/node_modules/
+web/dist/
+assets/node_modules/

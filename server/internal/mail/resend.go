@@ -1,0 +1,193 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// DefaultResendBaseURL is the production Resend API endpoint.
+const DefaultResendBaseURL = "https://api.resend.com"
+
+// Sender defines the outbound email and audience management port.
+type Sender interface {
+	AddAudienceContact(ctx context.Context, audienceID, email string) (string, error)
+	SendEmail(ctx context.Context, from, to, subject, html, text string) (string, error)
+	CreateBroadcast(ctx context.Context, audienceID, from, subject, html, text, name string) (string, error)
+	SendBroadcast(ctx context.Context, broadcastID string) error
+}
+
+// ResendOption customizes a ResendClient instance.
+type ResendOption func(*ResendClient)
+
+// WithBaseURL overrides the Resend API base URL (for example, to point at an httptest server).
+func WithBaseURL(baseURL string) ResendOption {
+	return func(c *ResendClient) {
+		if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {
+			c.BaseURL = trimmed
+		}
+	}
+}
+
+// WithHTTPClient overrides the HTTP client used by ResendClient.
+func WithHTTPClient(client *http.Client) ResendOption {
+	return func(c *ResendClient) {
+		if client != nil {
+			c.HTTPClient = client
+		}
+	}
+}
+
+// ResendClient talks to the Resend HTTP API using net/http without extra dependencies.
+type ResendClient struct {
+	APIKey     string
+	BaseURL    string
+	HTTPClient *http.Client
+}
+
+var _ Sender = (*ResendClient)(nil)
+
+// NewResendClient constructs a ResendClient with default base URL and timeout.
+func NewResendClient(apiKey string, opts ...ResendOption) *ResendClient {
+	c := &ResendClient{
+		APIKey:  strings.TrimSpace(apiKey),
+		BaseURL: DefaultResendBaseURL,
+		HTTPClient: &http.Client{
+			Timeout: 15 * time.Second,
+		},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email string) (string, error) {
+	payload := map[string]any{
+		"email":        email,
+		"unsubscribed": false,
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	endpoint := fmt.Sprintf("/audiences/%s/contacts", url.PathEscape(audienceID))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &res); err != nil {
+		return "", err
+	}
+	return res.ID, nil
+}
+
+func (c *ResendClient) SendEmail(ctx context.Context, from, to, subject, html, text string) (string, error) {
+	payload := map[string]any{
+		"from":    from,
+		"to":      []string{to},
+		"subject": subject,
+		"html":    html,
+		"text":    text,
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/emails", payload, &res); err != nil {
+		return "", err
+	}
+	return res.ID, nil
+}
+
+func (c *ResendClient) CreateBroadcast(ctx context.Context, audienceID, from, subject, html, text, name string) (string, error) {
+	payload := map[string]any{
+		"audience_id": audienceID,
+		"from":        from,
+		"subject":     subject,
+		"html":        html,
+		"text":        text,
+		"name":        name,
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/broadcasts", payload, &res); err != nil {
+		return "", err
+	}
+	return res.ID, nil
+}
+
+func (c *ResendClient) SendBroadcast(ctx context.Context, broadcastID string) error {
+	endpoint := fmt.Sprintf("/broadcasts/%s/send", url.PathEscape(broadcastID))
+	return c.doJSON(ctx, http.MethodPost, endpoint, map[string]any{}, nil)
+}
+
+func (c *ResendClient) doJSON(ctx context.Context, method, path string, reqBody any, respBody any) error {
+	if c == nil || c.APIKey == "" {
+		return errors.New("resend: API key is not configured")
+	}
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		base = DefaultResendBaseURL
+	}
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("resend: marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, base+path, bodyReader)
+	if err != nil {
+		return fmt.Errorf("resend: build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 15 * time.Second}
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("resend: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return fmt.Errorf("resend: read response: %w", err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errPayload struct {
+			Message string `json:"message"`
+			Name    string `json:"name"`
+		}
+		_ = json.Unmarshal(rawResp, &errPayload)
+		msg := strings.TrimSpace(errPayload.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(string(rawResp))
+		}
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return fmt.Errorf("resend: %s %s returned %d: %s", method, path, resp.StatusCode, msg)
+	}
+
+	if respBody != nil && len(bytes.TrimSpace(rawResp)) > 0 {
+		if err := json.Unmarshal(rawResp, respBody); err != nil {
+			return fmt.Errorf("resend: decode response: %w", err)
+		}
+	}
+	return nil
+}

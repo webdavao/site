@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@freshcoat-js/coatfile": "0.5.2"
+  }
+}

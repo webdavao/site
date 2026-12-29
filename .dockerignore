@@ -1,0 +1,14 @@
+.git
+.github
+.railway
+bin
+server/pb_data
+server/pb_public
+web/node_modules
+web/dist
+assets/node_modules
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
