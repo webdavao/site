@@ -33,7 +33,22 @@ func registerNewsletterEmail(app core.App, svc *newsletter.Service) {
 				})
 			}
 
-			res, err := svc.Subscribe(re.Request.Context(), re.App, re.RealIP(), body)
+			res, err := svc.RequestSubscription(re.Request.Context(), re.App, re.RealIP(), body)
+			if err != nil {
+				return writeNewsletterError(re, err)
+			}
+			return re.JSON(http.StatusOK, res)
+		})
+
+		e.Router.POST("/api/subscribe/confirm", func(re *core.RequestEvent) error {
+			var body newsletter.ConfirmRequest
+			if err := re.BindBody(&body); err != nil {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Invalid request body.",
+				})
+			}
+
+			res, err := svc.ConfirmSubscription(re.Request.Context(), re.App, re.RealIP(), body.Token)
 			if err != nil {
 				return writeNewsletterError(re, err)
 			}

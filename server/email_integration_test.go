@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,8 +74,8 @@ func TestGojaEmailStartupValidation(t *testing.T) {
 		if !errors.As(err, &notFound) {
 			t.Fatalf("expected *email.TemplateNotFoundError, got %T: %v", err, err)
 		}
-		if !slices.Equal(notFound.Missing, []string{"submissionAlert"}) {
-			t.Fatalf("Missing = %v, want [submissionAlert]", notFound.Missing)
+		if !slices.Equal(notFound.Missing, []string{"confirmSubscription", "submissionAlert"}) {
+			t.Fatalf("Missing = %v, want [confirmSubscription submissionAlert]", notFound.Missing)
 		}
 		if !slices.Equal(notFound.Available, []string{"issue", "welcome"}) {
 			t.Fatalf("Available = %v, want [issue welcome]", notFound.Available)
@@ -129,8 +130,8 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	registerSubmissions(app, nlService)
 	mux := newTestHandler(t, app)
 
-	// 1. Welcome email via POST /api/subscribe -> real Goja bundle -> fake Resend.
-	subReq := httptest.NewRequest(http.MethodPost, "/api/subscribe", strings.NewReader(`{"email":"Davao.Builder@Example.com"}`))
+	// 1. Double opt-in via POST /api/subscribe -> confirmSubscription -> POST /api/subscribe/confirm -> welcome email.
+	subReq := httptest.NewRequest(http.MethodPost, "/api/subscribe", strings.NewReader(`{"email":"Davao.Builder@Example.com","source":"web:home"}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subReq.RemoteAddr = "198.51.100.10:12345"
 	subRec := httptest.NewRecorder()
@@ -140,10 +141,45 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls := resendMock.Calls()
-	if len(calls) != 2 || calls[0].Path != "/audiences/aud_test_123/contacts" || calls[1].Path != "/emails" {
+	if len(calls) != 1 || calls[0].Path != "/emails" {
 		t.Fatalf("unexpected Resend calls after subscribe: %+v", calls)
 	}
-	welcomeBody := calls[1].Body
+	confirmBody := calls[0].Body
+	if got := confirmBody["subject"]; got != "Confirm your subscription to webDavao Newsletter" {
+		t.Fatalf("confirm subject = %v", got)
+	}
+	confirmHTML, _ := confirmBody["html"].(string)
+	confirmText, _ := confirmBody["text"].(string)
+	assertContainsAll(t, "confirm html", confirmHTML,
+		"davao.builder@example.com",
+		"Confirm my subscription",
+		"48 hours",
+		"Davao City, Philippines",
+		"/subscribe/confirm?token=",
+	)
+	assertContainsNone(t, "confirm text", confirmText, "<html", "<div", "<a ")
+	tokMatch := regexp.MustCompile(`/subscribe/confirm\?token=([A-Za-z0-9_-]+)`).FindStringSubmatch(confirmHTML)
+	if len(tokMatch) != 2 {
+		t.Fatalf("could not extract confirmation token from HTML: %s", confirmHTML)
+	}
+
+	confirmReq := httptest.NewRequest(http.MethodPost, "/api/subscribe/confirm", strings.NewReader(`{"token":"`+tokMatch[1]+`"}`))
+	confirmReq.Header.Set("Content-Type", "application/json")
+	confirmReq.RemoteAddr = "198.51.100.10:12345"
+	confirmRec := httptest.NewRecorder()
+	mux.ServeHTTP(confirmRec, confirmReq)
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirm status = %d, want 200: %s", confirmRec.Code, confirmRec.Body.String())
+	}
+
+	calls = resendMock.Calls()
+	if len(calls) != 3 || calls[1].Path != "/audiences/aud_test_123/contacts" || calls[2].Path != "/emails" {
+		t.Fatalf("unexpected Resend calls after confirm: %+v", calls)
+	}
+	if calls[1].IdempotencyKey == "" {
+		t.Fatal("expected Idempotency-Key on AddAudienceContact")
+	}
+	welcomeBody := calls[2].Body
 	if got := welcomeBody["subject"]; got != "Welcome to webDavao Newsletter" {
 		t.Fatalf("welcome subject = %v, want Welcome to webDavao Newsletter", got)
 	}
@@ -200,10 +236,10 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls = resendMock.Calls()
-	if len(calls) != 4 {
-		t.Fatalf("expected 4 total Resend calls after 2 submissions, got %d", len(calls))
+	if len(calls) != 5 {
+		t.Fatalf("expected 5 total Resend calls after confirm + 2 submissions, got %d", len(calls))
 	}
-	projMail := calls[2].Body
+	projMail := calls[3].Body
 	if got := projMail["subject"]; got != "[webDavao] New project submission: Davao Commuter Map" {
 		t.Fatalf("project alert subject = %v", got)
 	}
@@ -222,7 +258,7 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	)
 	assertContainsNone(t, "project alert text", projText, "<html", "<a ")
 
-	ideaMail := calls[3].Body
+	ideaMail := calls[4].Body
 	if got := ideaMail["subject"]; got != "[webDavao] New idea submission: Accessible Forms Workshop" {
 		t.Fatalf("idea alert subject = %v", got)
 	}
@@ -272,10 +308,10 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls = resendMock.Calls()
-	if len(calls) != 6 || calls[4].Path != "/broadcasts" || calls[5].Path != "/broadcasts/broadcast_123/send" {
+	if len(calls) != 7 || calls[5].Path != "/broadcasts" || calls[6].Path != "/broadcasts/broadcast_123/send" {
 		t.Fatalf("unexpected Resend calls after broadcast: %+v", calls)
 	}
-	broadcastBody := calls[4].Body
+	broadcastBody := calls[5].Body
 	if got := broadcastBody["subject"]; got != "webDavao Newsletter #01: Local-first demos at the Davao Web Meetup (Sample)" {
 		t.Fatalf("broadcast subject = %v", got)
 	}

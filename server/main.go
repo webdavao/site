@@ -50,6 +50,7 @@ func main() {
 	nlService := newsletter.NewService(renderer, nil)
 	nlService.SetLimiter(ratelimit.NewSQLiteLimiter(app))
 	ratelimit.RegisterCleanupCron(app)
+	newsletter.RegisterSyncRetryCron(app, nlService)
 	registerRoutes(app, publicDir, nlService)
 	registerSeedCommand(app)
 	registerSendIssueCommand(app, nlService)

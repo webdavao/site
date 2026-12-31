@@ -2,9 +2,14 @@ package newsletter
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	stdmail "net/mail"
 	"net/url"
@@ -20,12 +25,40 @@ import (
 	"github.com/webdavao/site/server/internal/mail"
 	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
+	"github.com/webdavao/site/server/internal/timeutil"
 )
 
 const (
-	defaultRateLimitMax    = 5
-	defaultRateLimitWindow = 10 * time.Minute
+	defaultRateLimitMax          = 5
+	defaultRateLimitWindow       = 10 * time.Minute
+	confirmRateLimitMax          = 20
+	confirmRateLimitWindow       = 10 * time.Minute
+	confirmTokenBytes            = 32
+	confirmTokenTTL              = 48 * time.Hour
+	confirmResendThrottleWindow  = 10 * time.Minute
+	maxSyncAttempts              = 5
+	maxSyncErrorLen              = 1000
+	defaultSyncRetryBatchSize    = 50
+	SyncRetryCronJobID           = "newsletter_sync_retries"
+	GenericSubscribeMessage      = "Check your email to confirm your subscription."
+	InvalidConfirmTokenMessage   = "This confirmation link is invalid or has expired."
 )
+
+var syncBackoffSchedule = []time.Duration{
+	5 * time.Minute,
+	15 * time.Minute,
+	1 * time.Hour,
+	4 * time.Hour,
+	12 * time.Hour,
+}
+
+var allowedConsentSources = map[string]struct{}{
+	"web":            {},
+	"web:home":       {},
+	"web:newsletter": {},
+	"web:issue":      {},
+	"web:confirm":    {},
+}
 
 // SenderFactory creates a mail.Sender for the given API key.
 type SenderFactory func(apiKey string) mail.Sender
@@ -42,14 +75,45 @@ func (e *Error) Error() string {
 
 // SubscribeRequest captures the payload for POST /api/subscribe.
 type SubscribeRequest struct {
-	Email   string `json:"email"`
-	Website string `json:"website"`
+	Email         string `json:"email"`
+	Website       string `json:"website"`
+	Source        string `json:"source"`
+	ConsentSource string `json:"consentSource"`
 }
 
-// SubscribeResult is returned by Service.Subscribe.
+// SubscribeResult is returned by Service.RequestSubscription.
 type SubscribeResult struct {
 	OK      bool   `json:"ok"`
 	Message string `json:"message"`
+}
+
+// ConfirmRequest captures the payload for POST /api/subscribe/confirm.
+type ConfirmRequest struct {
+	Token string `json:"token"`
+}
+
+// ConfirmLatestIssue summarizes the latest non-sample published issue for confirmation UX.
+type ConfirmLatestIssue struct {
+	IssueNumber int    `json:"issueNumber,omitempty"`
+	Slug        string `json:"slug"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+}
+
+// ConfirmResult is returned by Service.ConfirmSubscription.
+type ConfirmResult struct {
+	OK          bool                `json:"ok"`
+	Status      string              `json:"status"`
+	LatestIssue *ConfirmLatestIssue `json:"latestIssue"`
+}
+
+// RetrySyncResult summarizes a single RetryPendingSyncs pass.
+type RetrySyncResult struct {
+	Processed   int `json:"processed"`
+	Succeeded   int `json:"succeeded"`
+	Rescheduled int `json:"rescheduled"`
+	Failed      int `json:"failed"`
+	Alerted     int `json:"alerted"`
 }
 
 // SubmitRequest captures the payload for POST /api/submit.
@@ -130,6 +194,7 @@ type Service struct {
 	renderer  mail.Renderer
 	newSender SenderFactory
 	limiter   ratelimit.Limiter
+	now       func() time.Time
 }
 
 // NewService constructs a newsletter Service with injected mail ports.
@@ -145,10 +210,26 @@ func NewService(renderer mail.Renderer, senderFactory SenderFactory) *Service {
 		renderer:  renderer,
 		newSender: senderFactory,
 		limiter:   ratelimit.NewMemoryLimiter(),
+		now:       time.Now,
 	}
 }
 
-// SetLimiter overrides the rate limiter used for subscribe and submit requests.
+// SetClock overrides the clock used for token expiry, resend throttling, and sync backoff.
+func (s *Service) SetClock(now func() time.Time) {
+	if s == nil || now == nil {
+		return
+	}
+	s.now = now
+}
+
+func (s *Service) currentTime() time.Time {
+	if s == nil || s.now == nil {
+		return time.Now().UTC()
+	}
+	return s.now().UTC()
+}
+
+// SetLimiter overrides the rate limiter used for subscribe, confirm, and submit requests.
 func (s *Service) SetLimiter(limiter ratelimit.Limiter) {
 	if s == nil || limiter == nil {
 		return
@@ -156,12 +237,49 @@ func (s *Service) SetLimiter(limiter ratelimit.Limiter) {
 	s.limiter = limiter
 }
 
-func (s *Service) allow(ctx context.Context, prefix, clientIP string) (bool, error) {
+func (s *Service) allowWith(ctx context.Context, prefix, clientIP string, limit int, window time.Duration) (bool, error) {
 	if s == nil || s.limiter == nil {
 		return true, nil
 	}
-	allowed, _, err := s.limiter.Allow(ctx, ratelimit.HashKey(prefix, clientIP), defaultRateLimitMax, defaultRateLimitWindow)
+	allowed, _, err := s.limiter.Allow(ctx, ratelimit.HashKey(prefix, clientIP), limit, window)
 	return allowed, err
+}
+
+func (s *Service) allow(ctx context.Context, prefix, clientIP string) (bool, error) {
+	return s.allowWith(ctx, prefix, clientIP, defaultRateLimitMax, defaultRateLimitWindow)
+}
+
+func normalizeConsentSource(req SubscribeRequest) string {
+	raw := strings.TrimSpace(req.ConsentSource)
+	if raw == "" {
+		raw = strings.TrimSpace(req.Source)
+	}
+	raw = strings.ToLower(raw)
+	if _, ok := allowedConsentSources[raw]; ok {
+		return raw
+	}
+	return "web"
+}
+
+func generateConfirmToken() (raw string, hash string, err error) {
+	buf := make([]byte, confirmTokenBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(buf)
+	return raw, hashConfirmToken(raw), nil
+}
+
+func hashConfirmToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:])
+}
+
+func truncateString(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes]
 }
 
 // Renderer exposes the configured email renderer for startup validation and shutdown.
@@ -172,14 +290,21 @@ func (s *Service) Renderer() mail.Renderer {
 	return s.renderer
 }
 
-// Subscribe handles a newsletter signup with honeypot, IP rate limiting, Resend sync, and welcome email.
+// Subscribe delegates to RequestSubscription.
 func (s *Service) Subscribe(ctx context.Context, app core.App, clientIP string, req SubscribeRequest) (SubscribeResult, error) {
+	return s.RequestSubscription(ctx, app, clientIP, req)
+}
+
+// RequestSubscription handles a double opt-in signup request with honeypot,
+// persistent IP rate limiting, per-email resend throttling, hashed expiring tokens,
+// and enumeration-safe generic responses.
+func (s *Service) RequestSubscription(ctx context.Context, app core.App, clientIP string, req SubscribeRequest) (SubscribeResult, error) {
 	// Honeypot: silently succeed without touching the database or Resend.
 	if strings.TrimSpace(req.Website) != "" {
-		return SubscribeResult{OK: true, Message: "You’re on the list."}, nil
+		return SubscribeResult{OK: true, Message: GenericSubscribeMessage}, nil
 	}
 
-	allowed, err := s.allow(ctx, "sub:ip:", clientIP)
+	allowed, err := s.allowWith(ctx, "sub:ip:", clientIP, defaultRateLimitMax, defaultRateLimitWindow)
 	if err != nil {
 		return SubscribeResult{}, err
 	}
@@ -198,6 +323,10 @@ func (s *Service) Subscribe(ctx context.Context, app core.App, clientIP string, 
 		}
 	}
 
+	consentSource := normalizeConsentSource(req)
+	cfg := siteconfig.Load(app)
+	now := s.currentTime()
+
 	existing, err := app.FindFirstRecordByFilter("subscribers", "email = {:email}", dbx.Params{"email": addr})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -206,7 +335,26 @@ func (s *Service) Subscribe(ctx context.Context, app core.App, clientIP string, 
 		existing = nil
 	}
 
-	alreadyActive := existing != nil && existing.GetString("status") == "active"
+	if existing != nil {
+		status := existing.GetString("status")
+		// Never downgrade or enumerate already-active or confirmed subscribers.
+		if status == "active" || status == "pending_sync" || status == "sync_failed" {
+			return SubscribeResult{OK: true, Message: GenericSubscribeMessage}, nil
+		}
+		// Per-email resend throttle: skip silently if a confirmation link was sent recently.
+		if sentRaw := existing.GetString("confirm_sent_at"); sentRaw != "" {
+			if sentAt, ok := timeutil.ParseIssueTimestamp(sentRaw, "UTC"); ok && now.Sub(sentAt) < confirmResendThrottleWindow {
+				return SubscribeResult{OK: true, Message: GenericSubscribeMessage}, nil
+			}
+		}
+	}
+
+	rawToken, tokenHash, err := generateConfirmToken()
+	if err != nil {
+		return SubscribeResult{}, err
+	}
+	nowRFC := now.Format(time.RFC3339)
+	expiresRFC := now.Add(confirmTokenTTL).Format(time.RFC3339)
 
 	record := existing
 	if record == nil {
@@ -216,38 +364,365 @@ func (s *Service) Subscribe(ctx context.Context, app core.App, clientIP string, 
 		}
 		record = core.NewRecord(col)
 		record.Set("email", addr)
-		record.Set("source", "web")
-		record.Set("status", "pending_sync")
+		record.Set("source", consentSource)
 	} else if record.GetString("source") == "" {
-		record.Set("source", "web")
+		record.Set("source", consentSource)
 	}
 
-	cfg := siteconfig.Load(app)
-	if cfg.ResendAPIKey != "" && cfg.ResendAudienceID != "" {
-		client := s.newSender(cfg.ResendAPIKey)
-		contactID, syncErr := client.AddAudienceContact(ctx, cfg.ResendAudienceID, addr)
-		if syncErr != nil {
-			app.Logger().Warn("failed to sync subscriber to Resend audience", "email", addr, "error", syncErr)
-			if !alreadyActive {
-				record.Set("status", "pending_sync")
-			}
-		} else {
-			record.Set("resend_contact_id", contactID)
-			record.Set("status", "active")
-		}
-	} else if !alreadyActive {
-		record.Set("status", "pending_sync")
-	}
+	record.Set("status", "pending_confirm")
+	record.Set("confirm_token_hash", tokenHash)
+	record.Set("confirm_expires_at", expiresRFC)
+	record.Set("confirm_sent_at", nowRFC)
+	record.Set("consent_source", consentSource)
+	record.Set("consent_version", cfg.NoticeVersion)
 
 	if err := app.Save(record); err != nil {
 		return SubscribeResult{}, err
 	}
 
-	if cfg.ResendAPIKey != "" && !alreadyActive && s.renderer != nil {
+	if cfg.ResendAPIKey == "" {
+		app.Logger().Warn("RESEND_API_KEY not configured; saved pending_confirm subscriber without sending confirmation email", "email", addr)
+		return SubscribeResult{OK: true, Message: GenericSubscribeMessage}, nil
+	}
+
+	if s.renderer != nil {
+		confirmURL := siteconfig.AbsoluteURL(cfg.Origin, "/subscribe/confirm?token="+url.QueryEscape(rawToken))
+		s.sendConfirmEmailBestEffort(ctx, app, cfg, addr, confirmURL, tokenHash[:16])
+	}
+
+	return SubscribeResult{OK: true, Message: GenericSubscribeMessage}, nil
+}
+
+// ConfirmSubscription validates and atomically consumes a confirmation token on explicit POST,
+// attempts inline Resend audience sync (falling back to pending_sync with backoff on failure),
+// and sends the welcome email best-effort.
+func (s *Service) ConfirmSubscription(ctx context.Context, app core.App, clientIP, rawToken string) (ConfirmResult, error) {
+	allowed, err := s.allowWith(ctx, "confirm:ip:", clientIP, confirmRateLimitMax, confirmRateLimitWindow)
+	if err != nil {
+		return ConfirmResult{}, err
+	}
+	if !allowed {
+		return ConfirmResult{}, &Error{
+			Status:  http.StatusTooManyRequests,
+			Message: "Too many confirmation attempts. Please wait a few minutes and try again.",
+		}
+	}
+
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return ConfirmResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: InvalidConfirmTokenMessage,
+		}
+	}
+
+	tokenHash := hashConfirmToken(trimmed)
+	now := s.currentTime()
+	nowRFC := now.Format(time.RFC3339)
+
+	var (
+		record         *core.Record
+		addr           string
+		wasUnconfirmed bool
+	)
+
+	err = app.RunInTransaction(func(txApp core.App) error {
+		rec, findErr := txApp.FindFirstRecordByFilter(
+			"subscribers",
+			"confirm_token_hash = {:hash}",
+			dbx.Params{"hash": tokenHash},
+		)
+		if findErr != nil {
+			if errors.Is(findErr, sql.ErrNoRows) {
+				return &Error{
+					Status:  http.StatusBadRequest,
+					Message: InvalidConfirmTokenMessage,
+				}
+			}
+			return findErr
+		}
+
+		expiresRaw := rec.GetString("confirm_expires_at")
+		expiresAt, ok := timeutil.ParseIssueTimestamp(expiresRaw, "UTC")
+		if !ok || !now.Before(expiresAt) {
+			return &Error{
+				Status:  http.StatusBadRequest,
+				Message: InvalidConfirmTokenMessage,
+			}
+		}
+
+		prevStatus := rec.GetString("status")
+		wasUnconfirmed = rec.GetString("confirmed_at") == "" || prevStatus == "pending_confirm" || prevStatus == "unsubscribed"
+		addr = rec.GetString("email")
+
+		// Consume token atomically before any external HTTP call.
+		rec.Set("confirm_token_hash", "")
+		rec.Set("confirm_expires_at", "")
+		rec.Set("confirmed_at", nowRFC)
+		rec.Set("status", "pending_sync")
+		rec.Set("next_sync_at", nowRFC)
+		if saveErr := txApp.Save(rec); saveErr != nil {
+			return saveErr
+		}
+		record = rec
+		return nil
+	})
+	if err != nil {
+		return ConfirmResult{}, err
+	}
+
+	cfg := siteconfig.Load(app)
+	finalStatus := "pending_sync"
+
+	if cfg.ResendAPIKey != "" && cfg.ResendAudienceID != "" {
+		client := s.newSender(cfg.ResendAPIKey)
+		idempotencyKey := fmt.Sprintf("sub-sync-%s-%d", record.Id, now.Unix())
+		contactID, syncErr := client.AddAudienceContact(ctx, cfg.ResendAudienceID, addr, idempotencyKey)
+		if syncErr != nil {
+			app.Logger().Warn("failed to sync confirmed subscriber to Resend audience", "email", addr, "error", syncErr)
+			record.Set("status", "pending_sync")
+			record.Set("sync_attempts", 1)
+			record.Set("next_sync_at", now.Add(syncBackoffSchedule[0]).Format(time.RFC3339))
+			record.Set("last_sync_error", truncateString(syncErr.Error(), maxSyncErrorLen))
+		} else {
+			finalStatus = "active"
+			record.Set("resend_contact_id", contactID)
+			record.Set("status", "active")
+			record.Set("sync_attempts", 0)
+			record.Set("next_sync_at", "")
+			record.Set("last_sync_error", "")
+			record.Set("sync_alerted_at", "")
+		}
+	} else {
+		record.Set("status", "pending_sync")
+		record.Set("next_sync_at", now.Add(syncBackoffSchedule[0]).Format(time.RFC3339))
+	}
+
+	if err := app.Save(record); err != nil {
+		return ConfirmResult{}, err
+	}
+
+	if cfg.ResendAPIKey != "" && wasUnconfirmed && s.renderer != nil {
 		s.SendWelcomeBestEffort(ctx, app, cfg, addr)
 	}
 
-	return SubscribeResult{OK: true, Message: "You’re on the list."}, nil
+	return ConfirmResult{
+		OK:          true,
+		Status:      finalStatus,
+		LatestIssue: loadLatestNonSampleIssue(app, cfg),
+	}, nil
+}
+
+// RetryPendingSyncs retries Resend audience syncing for confirmed subscribers in pending_sync
+// using exponential backoff (5m, 15m, 1h, 4h, 12h). After maxSyncAttempts failed attempts,
+// rows transition to sync_failed and trigger a single admin alert email.
+func (s *Service) RetryPendingSyncs(ctx context.Context, app core.App, limit int) (RetrySyncResult, error) {
+	if limit <= 0 {
+		limit = defaultSyncRetryBatchSize
+	}
+
+	cfg := siteconfig.Load(app)
+	if cfg.ResendAPIKey == "" || cfg.ResendAudienceID == "" {
+		return RetrySyncResult{}, nil
+	}
+
+	now := s.currentTime()
+	nowRFC := now.Format(time.RFC3339)
+
+	records, err := app.FindRecordsByFilter(
+		"subscribers",
+		"status = 'pending_sync' && confirmed_at != '' && (next_sync_at = '' || next_sync_at <= {:now})",
+		"next_sync_at",
+		limit,
+		0,
+		dbx.Params{"now": nowRFC},
+	)
+	if err != nil {
+		return RetrySyncResult{}, err
+	}
+
+	var result RetrySyncResult
+	client := s.newSender(cfg.ResendAPIKey)
+
+	for _, record := range records {
+		result.Processed++
+		addr := record.GetString("email")
+		attempts := record.GetInt("sync_attempts") + 1
+		idempotencyKey := fmt.Sprintf("sub-sync-%s-try-%d", record.Id, attempts)
+
+		contactID, syncErr := client.AddAudienceContact(ctx, cfg.ResendAudienceID, addr, idempotencyKey)
+		if syncErr == nil {
+			record.Set("resend_contact_id", contactID)
+			record.Set("status", "active")
+			record.Set("sync_attempts", 0)
+			record.Set("next_sync_at", "")
+			record.Set("last_sync_error", "")
+			record.Set("sync_alerted_at", "")
+			if saveErr := app.Save(record); saveErr != nil {
+				return result, saveErr
+			}
+			result.Succeeded++
+			continue
+		}
+
+		truncatedErr := truncateString(syncErr.Error(), maxSyncErrorLen)
+		record.Set("sync_attempts", attempts)
+		record.Set("last_sync_error", truncatedErr)
+
+		if attempts >= maxSyncAttempts {
+			record.Set("status", "sync_failed")
+			record.Set("next_sync_at", "")
+			result.Failed++
+
+			if record.GetString("sync_alerted_at") == "" && cfg.AdminNotifyEmail != "" {
+				if alertErr := s.sendSyncFailedAlert(ctx, cfg, client, record, attempts, truncatedErr); alertErr != nil {
+					app.Logger().Warn("failed to send sync failure admin alert", "subscriber_id", record.Id, "error", alertErr)
+				} else {
+					record.Set("sync_alerted_at", nowRFC)
+					result.Alerted++
+				}
+			}
+		} else {
+			idx := attempts - 1
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(syncBackoffSchedule) {
+				idx = len(syncBackoffSchedule) - 1
+			}
+			record.Set("next_sync_at", now.Add(syncBackoffSchedule[idx]).Format(time.RFC3339))
+			result.Rescheduled++
+		}
+
+		if saveErr := app.Save(record); saveErr != nil {
+			return result, saveErr
+		}
+	}
+
+	return result, nil
+}
+
+// RegisterSyncRetryCron schedules periodic Resend sync retries every 5 minutes.
+func RegisterSyncRetryCron(app core.App, svc *Service) {
+	if app == nil || app.Cron() == nil || svc == nil {
+		return
+	}
+	app.Cron().MustAdd(SyncRetryCronJobID, "*/5 * * * *", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		res, err := svc.RetryPendingSyncs(ctx, app, defaultSyncRetryBatchSize)
+		if err != nil {
+			app.Logger().Warn("newsletter sync retry job failed", "error", err)
+			return
+		}
+		if res.Processed > 0 {
+			app.Logger().Info(
+				"newsletter sync retry job completed",
+				"processed", res.Processed,
+				"succeeded", res.Succeeded,
+				"rescheduled", res.Rescheduled,
+				"failed", res.Failed,
+				"alerted", res.Alerted,
+			)
+		}
+	})
+}
+
+func (s *Service) sendConfirmEmailBestEffort(
+	ctx context.Context,
+	app core.App,
+	cfg siteconfig.Config,
+	recipientEmail, confirmURL, keySuffix string,
+) {
+	rendered, err := s.renderer.RenderConfirmSubscription(ctx, mail.ConfirmSubscriptionEmailProps{
+		SiteName:         siteconfig.NewsletterName,
+		Origin:           cfg.Origin,
+		ContactEmail:     cfg.ContactEmail,
+		Email:            recipientEmail,
+		ConfirmURL:       confirmURL,
+		ScheduleSentence: cfg.ScheduleSentence,
+		SenderLocation:   cfg.SenderLocation,
+		ExpiresInHours:   int(confirmTokenTTL / time.Hour),
+	})
+	if err != nil {
+		app.Logger().Warn("failed to render confirmation email", "email", recipientEmail, "error", err)
+		return
+	}
+
+	client := s.newSender(cfg.ResendAPIKey)
+	if _, err := client.SendEmail(ctx, mail.EmailRequest{
+		From:           cfg.ResendFrom,
+		To:             recipientEmail,
+		ReplyTo:        cfg.ReplyToEmail,
+		Subject:        rendered.Subject,
+		HTML:           rendered.HTML,
+		Text:           rendered.Text,
+		IdempotencyKey: "sub-confirm-" + keySuffix,
+	}); err != nil {
+		app.Logger().Warn("failed to send confirmation email", "email", recipientEmail, "error", err)
+	}
+}
+
+func (s *Service) sendSyncFailedAlert(
+	ctx context.Context,
+	cfg siteconfig.Config,
+	client mail.Sender,
+	record *core.Record,
+	attempts int,
+	lastErr string,
+) error {
+	addr := record.GetString("email")
+	adminURL := siteconfig.AbsoluteURL(cfg.Origin, "/_/")
+	subject := fmt.Sprintf("[webDavao] Subscriber sync failed after %d attempts: %s", attempts, addr)
+	text := fmt.Sprintf(
+		"A confirmed webDavao Newsletter subscriber could not be synced to Resend after %d attempts.\n\nEmail: %s\nSubscriber ID: %s\nConfirmed at: %s\nLast error: %s\n\nReview in admin: %s\n",
+		attempts,
+		addr,
+		record.Id,
+		record.GetString("confirmed_at"),
+		lastErr,
+		adminURL,
+	)
+	htmlBody := fmt.Sprintf(
+		"<html><body><p>A confirmed webDavao Newsletter subscriber could not be synced to Resend after <strong>%d</strong> attempts.</p><ul><li><strong>Email:</strong> %s</li><li><strong>Subscriber ID:</strong> %s</li><li><strong>Confirmed at:</strong> %s</li><li><strong>Last error:</strong> %s</li></ul><p><a href=\"%s\">Review in admin</a></p></body></html>",
+		attempts,
+		html.EscapeString(addr),
+		html.EscapeString(record.Id),
+		html.EscapeString(record.GetString("confirmed_at")),
+		html.EscapeString(lastErr),
+		html.EscapeString(adminURL),
+	)
+	_, err := client.SendEmail(ctx, mail.EmailRequest{
+		From:           cfg.ResendFrom,
+		To:             cfg.AdminNotifyEmail,
+		ReplyTo:        cfg.ReplyToEmail,
+		Subject:        subject,
+		HTML:           htmlBody,
+		Text:           text,
+		IdempotencyKey: "sync-alert-" + record.Id,
+	})
+	return err
+}
+
+func loadLatestNonSampleIssue(app core.App, cfg siteconfig.Config) *ConfirmLatestIssue {
+	var latest []*core.Record
+	if err := app.RecordQuery("newsletter_issues").
+		AndWhere(dbx.HashExp{"status": "published", "is_sample": false}).
+		OrderBy("issue_number DESC", "published_at DESC").
+		Limit(1).
+		All(&latest); err != nil || len(latest) == 0 {
+		return nil
+	}
+	slug := latest[0].GetString("slug")
+	if slug == "" {
+		return nil
+	}
+	return &ConfirmLatestIssue{
+		IssueNumber: latest[0].GetInt("issue_number"),
+		Slug:        slug,
+		Title:       latest[0].GetString("title"),
+		URL:         siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(slug)),
+	}
 }
 
 // Submit handles a community project, event, or idea submission with validation and admin alert email.
@@ -571,19 +1046,11 @@ func (s *Service) SendWelcomeBestEffort(ctx context.Context, app core.App, cfg s
 		SenderLocation:   cfg.SenderLocation,
 	}
 
-	var latest []*core.Record
-	if err := app.RecordQuery("newsletter_issues").
-		AndWhere(dbx.HashExp{"status": "published", "is_sample": false}).
-		OrderBy("issue_number DESC", "published_at DESC").
-		Limit(1).
-		All(&latest); err == nil && len(latest) > 0 {
-		slug := latest[0].GetString("slug")
-		if slug != "" {
-			props.LatestIssue = &mail.WelcomeLatestIssue{
-				IssueNumber: latest[0].GetInt("issue_number"),
-				Title:       latest[0].GetString("title"),
-				URL:         siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(slug)),
-			}
+	if latest := loadLatestNonSampleIssue(app, cfg); latest != nil {
+		props.LatestIssue = &mail.WelcomeLatestIssue{
+			IssueNumber: latest.IssueNumber,
+			Title:       latest.Title,
+			URL:         latest.URL,
 		}
 	}
 
