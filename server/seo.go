@@ -68,7 +68,7 @@ func renderSitemap(origin string, events []catalog.EventDetail, issues []catalog
 func registerSEO(app core.App) {
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.GET("/robots.txt", func(e *core.RequestEvent) error {
-			body := "User-agent: *\nDisallow: /_/\nSitemap: " +
+			body := "User-agent: *\nDisallow: /_/\nDisallow: /admin/\nSitemap: " +
 				siteconfig.AbsoluteURL(siteconfig.CanonicalOrigin(e.App), "/sitemap.xml") + "\n"
 			return e.String(http.StatusOK, body)
 		})

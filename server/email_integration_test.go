@@ -127,6 +127,7 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 	registerEmailValidation(app, renderer)
 	registerNewsletterEmail(app, nlService)
+	registerAdminNewsletter(app, nlService, nil)
 	registerSubmissions(app, nlService)
 	mux := newTestHandler(t, app)
 
@@ -300,7 +301,62 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 		"Davao Jeepney Route Explorer (Sample)",
 	)
 
-	sendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-01-sample/send", map[string]string{
+	// Sample issue preview succeeds, while /send is blocked by preflight (is_sample).
+	sampleSendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-01-sample/send", map[string]string{
+		"Authorization": token,
+	}, http.StatusUnprocessableEntity)
+	assertContainsAll(t, "sample send blocked", sampleSendRec.Body.String(), `"sample_issue"`, "Sample issues cannot be broadcast")
+
+	// Publish a real non-sample issue and verify end-to-end broadcast.
+	issuesCol, err := app.FindCollectionByNameOrId("newsletter_issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsCol, err := app.FindCollectionByNameOrId("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveEv := core.NewRecord(eventsCol)
+	liveEv.Set("slug", "davao-web-live")
+	liveEv.Set("title", "Davao Web Live Meetup")
+	liveEv.Set("summary", "Monthly Davao web engineering meetup.")
+	liveEv.Set("status", "scheduled")
+	liveEv.Set("starts_at", "2027-01-20T18:00:00+08:00")
+	liveEv.Set("time_zone", "Asia/Manila")
+	liveEv.Set("location_type", "physical")
+	liveEv.Set("venue_locality", "Davao City")
+	liveEv.Set("published", true)
+	liveEv.Set("is_sample", false)
+	if err := app.Save(liveEv); err != nil {
+		t.Fatal(err)
+	}
+	liveIssue := core.NewRecord(issuesCol)
+	liveIssue.Set("slug", "issue-02-live")
+	liveIssue.Set("issue_number", 2)
+	liveIssue.Set("title", "Davao Web Dispatch Live")
+	liveIssue.Set("summary", "Real web engineering links and the January meetup in Davao.")
+	liveIssue.Set("status", "published")
+	liveIssue.Set("published_at", "2027-01-10T08:00:00Z")
+	liveIssue.Set("is_sample", false)
+	liveIssue.Set("email_subject", "webDavao #02: Davao Web Dispatch Live")
+	liveIssue.Set("blocks", `{"version":1,"blocks":[{"id":"b1","type":"paragraph","children":[{"type":"text","text":"Welcome to the live issue."}]},{"id":"b2","type":"linkCard","kind":"demo","title":"SQLite in the browser","url":"https://sqlite.org/wasm","note":"Offline SQL queries in a worker."}]}`)
+	if err := app.Save(liveIssue); err != nil {
+		t.Fatal(err)
+	}
+	ieCol, err := app.FindCollectionByNameOrId("issue_events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ie := core.NewRecord(ieCol)
+	ie.Set("issue", liveIssue.Id)
+	ie.Set("event", liveEv.Id)
+	ie.Set("scope", "davao")
+	ie.Set("sort", 0)
+	if err := app.Save(ie); err != nil {
+		t.Fatal(err)
+	}
+
+	sendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-02-live/send", map[string]string{
 		"Authorization": token,
 	}, http.StatusOK)
 	if !strings.Contains(sendRec.Body.String(), `"broadcastId":"broadcast_123"`) {
@@ -312,7 +368,7 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 		t.Fatalf("unexpected Resend calls after broadcast: %+v", calls)
 	}
 	broadcastBody := calls[5].Body
-	if got := broadcastBody["subject"]; got != "webDavao Newsletter #01: Local-first demos at the Davao Web Meetup (Sample)" {
+	if got := broadcastBody["subject"]; got != "webDavao #02: Davao Web Dispatch Live" {
 		t.Fatalf("broadcast subject = %v", got)
 	}
 	if got := broadcastBody["reply_to"]; got != "hello@webdavao.org" {
@@ -323,14 +379,14 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	assertContainsAll(t, "broadcast html", broadcastHTML,
 		"Read on the web",
 		"{{{RESEND_UNSUBSCRIBE_URL}}}",
-		"https://webdavao.org/newsletter/issue-01-sample",
-		"https://webdavao.org/events/davao-web-meetup-sample/",
-		"SQLite in the browser (Sample)",
-		"Davao Jeepney Route Explorer (Sample)",
+		"https://webdavao.org/newsletter/issue-02-live",
+		"https://webdavao.org/events/davao-web-live/",
+		"SQLite in the browser",
+		"Davao Web Live Meetup",
 	)
 	assertContainsAll(t, "broadcast text", strings.ToLower(broadcastText),
-		"local-first demos at the davao web meetup (sample)",
-		"sqlite in the browser (sample)",
+		"davao web dispatch live",
+		"sqlite in the browser",
 	)
 	assertContainsNone(t, "broadcast text", broadcastText, "<html", "<div", "<a ")
 }

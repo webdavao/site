@@ -642,6 +642,24 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 	}, nil
 }
 
+// BuildIssueDetail loads an issue record's related picks, events, featured projects, normalized blocks, and media URLs.
+func BuildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
+	return buildIssueDetail(app, issue)
+}
+
+// LoadIssueByID loads a newsletter issue (draft or published) by PocketBase record ID.
+func LoadIssueByID(app core.App, id string) (*IssueDetail, *core.Record, error) {
+	record, err := app.FindRecordById("newsletter_issues", id)
+	if err != nil {
+		return nil, nil, err
+	}
+	detail, err := buildIssueDetail(app, record)
+	if err != nil {
+		return nil, nil, err
+	}
+	return detail, record, nil
+}
+
 // LoadIssueBySlug loads a newsletter issue with its picks, events, and featured projects.
 func LoadIssueBySlug(app core.App, slug string, allowDraft bool) (*IssueDetail, *core.Record, error) {
 	filter := "slug = {:slug}"

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 
+	"github.com/webdavao/site/server/internal/adminauth"
 	"github.com/webdavao/site/server/internal/media"
 )
 
@@ -96,22 +97,28 @@ func registerEmailMedia(app core.App) {
 				return e.NotFoundError("media not found", err)
 			}
 
+			isSuperuser := adminauth.IsSuperuserRequest(e)
 			switch collection {
 			case "events":
-				if !record.GetBool("published") || record.GetString("cover_image") != filename {
+				if (!record.GetBool("published") && !isSuperuser) || record.GetString("cover_image") != filename {
 					return e.NotFoundError("media not found", nil)
 				}
 			case "newsletter_issues":
-				if record.GetString("status") != "published" || !slices.Contains(record.GetStringSlice("media"), filename) {
+				if (record.GetString("status") != "published" && !isSuperuser) || !slices.Contains(record.GetStringSlice("media"), filename) {
 					return e.NotFoundError("media not found", nil)
 				}
+			}
+
+			cacheControl := "public, max-age=86400"
+			if isSuperuser && ((collection == "events" && !record.GetBool("published")) || (collection == "newsletter_issues" && record.GetString("status") != "published")) {
+				cacheControl = "private, no-store"
 			}
 
 			cacheKey := collection + "/" + recordID + "/" + filename
 			if media.IsWebP(filename) {
 				if cached, ok := cache.get(cacheKey); ok {
 					e.Response.Header().Set("Content-Type", "image/png")
-					e.Response.Header().Set("Cache-Control", "public, max-age=86400")
+					e.Response.Header().Set("Cache-Control", cacheControl)
 					e.Response.Header().Set("X-Content-Type-Options", "nosniff")
 					return e.Blob(http.StatusOK, "image/png", cached)
 				}
@@ -135,7 +142,7 @@ func registerEmailMedia(app core.App) {
 					return e.InternalServerError("failed to convert webp media", err)
 				}
 				cache.set(cacheKey, pngBytes)
-				e.Response.Header().Set("Cache-Control", "public, max-age=86400")
+				e.Response.Header().Set("Cache-Control", cacheControl)
 				e.Response.Header().Set("X-Content-Type-Options", "nosniff")
 				return e.Blob(http.StatusOK, "image/png", pngBytes)
 			}
@@ -145,7 +152,7 @@ func registerEmailMedia(app core.App) {
 			if err != nil || len(data) > 10*1024*1024 {
 				return e.InternalServerError("failed to read media file", err)
 			}
-			e.Response.Header().Set("Cache-Control", "public, max-age=86400")
+			e.Response.Header().Set("Cache-Control", cacheControl)
 			e.Response.Header().Set("X-Content-Type-Options", "nosniff")
 			return e.Blob(http.StatusOK, contentType, data)
 		})

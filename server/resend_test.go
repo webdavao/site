@@ -87,11 +87,12 @@ type recordedResendCall struct {
 }
 
 type mockResendServer struct {
-	server         *httptest.Server
-	mu             sync.Mutex
-	calls          []recordedResendCall
-	contactsStatus int
-	contactsError  string
+	server          *httptest.Server
+	mu              sync.Mutex
+	calls           []recordedResendCall
+	contactsStatus  int
+	contactsError   string
+	broadcastStatus mail.BroadcastStatus
 }
 
 func newMockResendServer(t *testing.T) *mockResendServer {
@@ -111,6 +112,7 @@ func newMockResendServer(t *testing.T) *mockResendServer {
 		})
 		contactsStatus := m.contactsStatus
 		contactsError := m.contactsError
+		broadcastStatus := m.broadcastStatus
 		m.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -130,6 +132,13 @@ func newMockResendServer(t *testing.T) *mockResendServer {
 			_, _ = w.Write([]byte(`{"id":"email_123"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/broadcasts":
 			_, _ = w.Write([]byte(`{"id":"broadcast_123"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/broadcasts/"):
+			if broadcastStatus.ID == "" && broadcastStatus.Status == "" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"not found"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(broadcastStatus)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/send"):
 			_, _ = w.Write([]byte(`{"id":"broadcast_123"}`))
 		default:
@@ -146,6 +155,12 @@ func (m *mockResendServer) SetContactsFailure(status int, message string) {
 	defer m.mu.Unlock()
 	m.contactsStatus = status
 	m.contactsError = message
+}
+
+func (m *mockResendServer) SetGetBroadcastStatus(status mail.BroadcastStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.broadcastStatus = status
 }
 
 func (m *mockResendServer) SenderFactory() newsletter.SenderFactory {
@@ -218,6 +233,7 @@ func TestSubscribeFlowHoneypotValidationAndRateLimit(t *testing.T) {
 	defer app.Cleanup()
 
 	registerNewsletterEmail(app, nlService)
+	registerAdminNewsletter(app, nlService, nil)
 	mux := buildTestMux(t, app)
 
 	doSubscribe := func(ip, body string) *httptest.ResponseRecorder {
@@ -387,6 +403,7 @@ func TestDoubleOptInConfirmReSubscribeAndSyncRetries(t *testing.T) {
 	}
 
 	registerNewsletterEmail(app, nlService)
+	registerAdminNewsletter(app, nlService, nil)
 	mux := buildTestMux(t, app)
 
 	postJSON := func(path, ip, body string) *httptest.ResponseRecorder {
@@ -705,6 +722,7 @@ func TestBroadcastDoubleSendGuard(t *testing.T) {
 	defer app.Cleanup()
 
 	registerNewsletterEmail(app, nlService)
+	registerAdminNewsletter(app, nlService, nil)
 	mux := buildTestMux(t, app)
 
 	// Create superuser for protected admin endpoint.
@@ -758,10 +776,10 @@ func TestBroadcastDoubleSendGuard(t *testing.T) {
 		return rec
 	}
 
-	// 1. Draft issue cannot be broadcast.
+	// 1. Draft issue cannot be broadcast (blocked by preflight).
 	draftRec := sendReq("issue-draft")
-	if draftRec.Code != http.StatusBadRequest {
-		t.Fatalf("draft send status = %d, want 400: %s", draftRec.Code, draftRec.Body.String())
+	if draftRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("draft send status = %d, want 422: %s", draftRec.Code, draftRec.Body.String())
 	}
 	if len(resendMock.Calls()) != 0 {
 		t.Fatalf("draft send made %d Resend calls, want 0", len(resendMock.Calls()))
@@ -772,7 +790,7 @@ func TestBroadcastDoubleSendGuard(t *testing.T) {
 	if firstRec.Code != http.StatusOK {
 		t.Fatalf("first send status = %d, want 200: %s", firstRec.Code, firstRec.Body.String())
 	}
-	if len(renderer.issueCalls) != 1 || renderer.issueCalls[0].UnsubscribeURL != "{{{RESEND_UNSUBSCRIBE_URL}}}" {
+	if len(renderer.issueCalls) == 0 || renderer.issueCalls[len(renderer.issueCalls)-1].UnsubscribeURL != "{{{RESEND_UNSUBSCRIBE_URL}}}" {
 		t.Fatalf("expected UnsubscribeURL placeholder, got %+v", renderer.issueCalls)
 	}
 	calls := resendMock.Calls()
@@ -789,10 +807,10 @@ func TestBroadcastDoubleSendGuard(t *testing.T) {
 			updated.GetString("resend_broadcast_id"), updated.GetString("sent_at"))
 	}
 
-	// 3. Second send returns 409 Conflict and makes zero additional Resend calls.
+	// 3. Second send returns 422 Unprocessable Entity (already_sent preflight blocker) and makes zero additional Resend calls.
 	secondRec := sendReq("issue-1")
-	if secondRec.Code != http.StatusConflict {
-		t.Fatalf("second send status = %d, want 409: %s", secondRec.Code, secondRec.Body.String())
+	if secondRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("second send status = %d, want 422: %s", secondRec.Code, secondRec.Body.String())
 	}
 	if len(resendMock.Calls()) != 2 {
 		t.Fatalf("second send made extra Resend calls: total=%d, want 2", len(resendMock.Calls()))

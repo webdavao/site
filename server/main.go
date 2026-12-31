@@ -68,6 +68,7 @@ func registerRoutes(app core.App, publicDir string, nlService *newsletter.Servic
 	if nlService != nil {
 		registerEmailValidation(app, nlService.Renderer())
 		registerNewsletterEmail(app, nlService)
+		registerAdminNewsletter(app, nlService, nil)
 		registerSubmissions(app, nlService)
 	}
 	registerStatic(app, publicDir)

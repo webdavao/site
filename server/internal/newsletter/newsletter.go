@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"net/http"
 	stdmail "net/mail"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,6 +24,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/webdavao/site/server/internal/catalog"
+	"github.com/webdavao/site/server/internal/issuedoc"
 	"github.com/webdavao/site/server/internal/mail"
 	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
@@ -143,11 +146,60 @@ type TestEmailResult struct {
 	To      string `json:"to"`
 }
 
-// BroadcastResult is returned by Service.BroadcastIssue.
+// BroadcastOptions configures optional scheduling for BroadcastIssueWithOptions.
+type BroadcastOptions struct {
+	ScheduledAt string
+}
+
+// BroadcastResult is returned by Service.BroadcastIssue and Service.BroadcastIssueWithOptions.
 type BroadcastResult struct {
+	OK           bool                     `json:"ok"`
+	BroadcastID  string                   `json:"broadcastId"`
+	SendState    string                   `json:"sendState"`
+	SentAt       string                   `json:"sentAt,omitempty"`
+	ScheduledFor string                   `json:"scheduledFor,omitempty"`
+	Preflight    issuedoc.PreflightReport `json:"preflight"`
+}
+
+// PreflightError is returned when preflight validation blocks sending a broadcast.
+type PreflightError struct {
+	Message string
+	Report  issuedoc.PreflightReport
+}
+
+func (e *PreflightError) Error() string {
+	return e.Message
+}
+
+// ReconcileResult summarizes the result of reconciling a broadcast with Resend.
+type ReconcileResult struct {
+	OK           bool   `json:"ok"`
+	BroadcastID  string `json:"broadcastId,omitempty"`
+	RemoteStatus string `json:"remoteStatus"`
+	SendState    string `json:"sendState"`
+	SentAt       string `json:"sentAt,omitempty"`
+	ScheduledFor string `json:"scheduledFor,omitempty"`
+	Cleared      bool   `json:"cleared"`
+}
+
+// PreviewResult bundles rendered email output, HTML byte count, and preflight checks.
+type PreviewResult struct {
+	Subject   string                   `json:"subject"`
+	HTML      string                   `json:"html"`
+	Text      string                   `json:"text"`
+	HTMLBytes int                      `json:"htmlBytes"`
+	Preflight issuedoc.PreflightReport `json:"preflight"`
+}
+
+// PromoteResult reports the destination created when promoting a community submission.
+type PromoteResult struct {
 	OK          bool   `json:"ok"`
-	BroadcastID string `json:"broadcastId"`
-	SentAt      string `json:"sentAt"`
+	Target      string `json:"target"`
+	IssueID     string `json:"issueId"`
+	IssueSlug   string `json:"issueSlug"`
+	Status      string `json:"status"`
+	PromotedRef string `json:"promotedRef"`
+	CreatedID   string `json:"createdId,omitempty"`
 }
 
 // ValidateEmail normalizes and validates a plain email address.
@@ -857,6 +909,112 @@ func (s *Service) Submit(ctx context.Context, app core.App, clientIP string, req
 	}, nil
 }
 
+// BuildPreflightReport runs issuedoc.Preflight on issue with local URLs absolutized against cfg.Origin.
+func BuildPreflightReport(cfg siteconfig.Config, issue *catalog.IssueDetail, record *core.Record, htmlBytes int) issuedoc.PreflightReport {
+	events := make([]issuedoc.PreflightEvent, 0, len(issue.Events))
+	for _, ev := range issue.Events {
+		evURL := strings.TrimSpace(ev.URL)
+		if evURL != "" {
+			evURL = siteconfig.AbsoluteURL(cfg.Origin, evURL)
+		}
+		oaURL := strings.TrimSpace(ev.OpenAjangURL)
+		if oaURL != "" {
+			oaURL = siteconfig.AbsoluteURL(cfg.Origin, oaURL)
+		}
+		icsURL := strings.TrimSpace(ev.IcsURL)
+		if icsURL != "" {
+			icsURL = siteconfig.AbsoluteURL(cfg.Origin, icsURL)
+		}
+		events = append(events, issuedoc.PreflightEvent{
+			Title:        ev.Title,
+			URL:          evURL,
+			OpenAjangURL: oaURL,
+			IcsURL:       icsURL,
+		})
+	}
+
+	projects := make([]issuedoc.PreflightProject, 0, len(issue.FeaturedProjects))
+	for _, p := range issue.FeaturedProjects {
+		projects = append(projects, issuedoc.PreflightProject{
+			Name:    p.Name,
+			URL:     strings.TrimSpace(p.URL),
+			RepoURL: strings.TrimSpace(p.RepoURL),
+		})
+	}
+
+	status := "published"
+	sendState := strings.TrimSpace(issue.SendState)
+	sentAt := ""
+	broadcastID := ""
+	if record != nil {
+		status = strings.TrimSpace(record.GetString("status"))
+		if rs := strings.TrimSpace(record.GetString("send_state")); rs != "" {
+			sendState = rs
+		}
+		sentAt = strings.TrimSpace(record.GetString("sent_at"))
+		broadcastID = strings.TrimSpace(record.GetString("resend_broadcast_id"))
+	}
+
+	doc := issue.Document
+	if doc.Version == 0 {
+		legacyPicks := make([]issuedoc.LegacyPick, 0, len(issue.Picks))
+		for _, p := range issue.Picks {
+			legacyPicks = append(legacyPicks, issuedoc.LegacyPick{
+				ID:      p.ID,
+				Kind:    p.Kind,
+				Title:   p.Title,
+				URL:     p.URL,
+				Note:    p.Note,
+				Content: p.Content,
+			})
+		}
+		doc = issuedoc.NormalizeIssue(nil, issue.Intro, legacyPicks)
+	}
+
+	return issuedoc.Preflight(issuedoc.PreflightInput{
+		Status:            status,
+		IsSample:          issue.IsSample,
+		Title:             issue.Title,
+		Summary:           issue.Summary,
+		EmailSubject:      issue.EmailSubject,
+		PublishedAt:       issue.PublishedAt,
+		ReplyTo:           cfg.ReplyToEmail,
+		SendState:         sendState,
+		SentAt:            sentAt,
+		ResendBroadcastID: broadcastID,
+		Document:          doc,
+		Events:            events,
+		Projects:          projects,
+		HTMLBytes:         htmlBytes,
+	})
+}
+
+// PreviewIssueDetail renders an in-memory or loaded IssueDetail and computes its preflight report.
+func (s *Service) PreviewIssueDetail(ctx context.Context, cfg siteconfig.Config, issue *catalog.IssueDetail, record *core.Record) (PreviewResult, error) {
+	if s.renderer == nil {
+		return PreviewResult{}, &Error{
+			Status:  http.StatusServiceUnavailable,
+			Message: "Email renderer is not configured.",
+		}
+	}
+	props := mail.IssueToEmailProps(cfg, issue, siteconfig.AbsoluteURL(cfg.Origin, "/newsletter"))
+	rendered, err := s.renderer.RenderIssue(ctx, props)
+	if err != nil {
+		return PreviewResult{}, &Error{
+			Status:  http.StatusInternalServerError,
+			Message: fmt.Sprintf("Failed to render issue email: %v", err),
+		}
+	}
+	report := BuildPreflightReport(cfg, issue, record, len(rendered.HTML))
+	return PreviewResult{
+		Subject:   rendered.Subject,
+		HTML:      rendered.HTML,
+		Text:      rendered.Text,
+		HTMLBytes: len(rendered.HTML),
+		Preflight: report,
+	}, nil
+}
+
 // PreviewIssue renders a draft or published newsletter issue without sending it.
 func (s *Service) PreviewIssue(ctx context.Context, app core.App, slug string) (email.Message, error) {
 	issue, _, err := catalog.LoadIssueBySlug(app, slug, true)
@@ -887,19 +1045,23 @@ func (s *Service) PreviewIssue(ctx context.Context, app core.App, slug string) (
 
 // SendTestIssue renders and sends a single test email without marking the issue as sent.
 func (s *Service) SendTestIssue(ctx context.Context, app core.App, slug, rawTo string) (TestEmailResult, error) {
-	toEmail, err := ValidateEmail(rawTo)
-	if err != nil {
-		return TestEmailResult{}, &Error{
-			Status:  http.StatusBadRequest,
-			Message: "Please enter a valid recipient email address.",
-		}
-	}
-
 	issue, _, err := catalog.LoadIssueBySlug(app, slug, true)
 	if err != nil {
 		return TestEmailResult{}, &Error{
 			Status:  http.StatusNotFound,
 			Message: "Newsletter issue not found.",
+		}
+	}
+	return s.SendTestIssueDetail(ctx, app, issue, rawTo)
+}
+
+// SendTestIssueDetail renders and sends a single test email for an already-loaded issue.
+func (s *Service) SendTestIssueDetail(ctx context.Context, app core.App, issue *catalog.IssueDetail, rawTo string) (TestEmailResult, error) {
+	toEmail, err := ValidateEmail(rawTo)
+	if err != nil {
+		return TestEmailResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: "Please enter a valid recipient email address.",
 		}
 	}
 
@@ -949,12 +1111,21 @@ func (s *Service) SendTestIssue(ctx context.Context, app core.App, slug, rawTo s
 	}, nil
 }
 
-// BroadcastIssue broadcasts a published, unsent issue to the configured Resend audience
-// with a double-send guard persisted before calling SendBroadcast.
+// BroadcastIssue broadcasts a published, unsent issue passing preflight to the configured Resend audience.
 func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string) (BroadcastResult, error) {
-	issue, record, err := loadPublishedIssueForSend(app, slug)
+	return s.BroadcastIssueWithOptions(ctx, app, slug, BroadcastOptions{})
+}
+
+// BroadcastIssueWithOptions runs preflight checks, supports optional future scheduling via Resend,
+// and persists send_state = needs_reconciliation before calling SendBroadcast so partial failures
+// cannot silently trigger duplicate sends.
+func (s *Service) BroadcastIssueWithOptions(ctx context.Context, app core.App, slug string, opts BroadcastOptions) (BroadcastResult, error) {
+	issue, record, err := catalog.LoadIssueBySlug(app, slug, true)
 	if err != nil {
-		return BroadcastResult{}, err
+		return BroadcastResult{}, &Error{
+			Status:  http.StatusNotFound,
+			Message: "Newsletter issue not found.",
+		}
 	}
 
 	cfg := siteconfig.Load(app)
@@ -971,12 +1142,42 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 		}
 	}
 
+	scheduledAt := ""
+	if rawSched := strings.TrimSpace(opts.ScheduledAt); rawSched != "" {
+		parsed, parseErr := time.Parse(time.RFC3339, rawSched)
+		if parseErr != nil {
+			return BroadcastResult{}, &Error{
+				Status:  http.StatusBadRequest,
+				Message: "scheduledAt must be a valid RFC3339 timestamp.",
+			}
+		}
+		if !parsed.After(s.currentTime().Add(30 * time.Second)) {
+			return BroadcastResult{}, &Error{
+				Status:  http.StatusBadRequest,
+				Message: "scheduledAt must be at least 1 minute in the future.",
+			}
+		}
+		scheduledAt = parsed.UTC().Format(time.RFC3339)
+	}
+
 	props := mail.IssueToEmailProps(cfg, issue, "{{{RESEND_UNSUBSCRIBE_URL}}}")
 	rendered, err := s.renderer.RenderIssue(ctx, props)
 	if err != nil {
 		return BroadcastResult{}, &Error{
 			Status:  http.StatusInternalServerError,
 			Message: fmt.Sprintf("Failed to render issue email: %v", err),
+		}
+	}
+
+	report := BuildPreflightReport(cfg, issue, record, len(rendered.HTML))
+	if !report.OK {
+		msg := "Preflight checks blocked sending this issue."
+		if len(report.Blockers) > 0 {
+			msg = report.Blockers[0].Message
+		}
+		return BroadcastResult{}, &PreflightError{
+			Message: msg,
+			Report:  report,
 		}
 	}
 
@@ -990,6 +1191,7 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 		HTML:           rendered.HTML,
 		Text:           rendered.Text,
 		Name:           broadcastName,
+		ScheduledAt:    scheduledAt,
 		IdempotencyKey: fmt.Sprintf("broadcast-create-%s", issue.Slug),
 	})
 	if err != nil {
@@ -999,8 +1201,12 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 		}
 	}
 
-	// Persist resend_broadcast_id immediately so partial errors cannot cause duplicate broadcasts.
+	// Persist resend_broadcast_id and needs_reconciliation immediately before SendBroadcast.
 	record.Set("resend_broadcast_id", broadcastID)
+	record.Set("send_state", "needs_reconciliation")
+	if scheduledAt != "" {
+		record.Set("scheduled_for", scheduledAt)
+	}
 	if err := app.Save(record); err != nil {
 		return BroadcastResult{}, &Error{
 			Status:  http.StatusBadGateway,
@@ -1015,8 +1221,28 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 		}
 	}
 
-	sentAt := time.Now().UTC().Format(time.RFC3339)
+	if scheduledAt != "" {
+		record.Set("send_state", "scheduled")
+		record.Set("scheduled_for", scheduledAt)
+		if err := app.Save(record); err != nil {
+			return BroadcastResult{}, &Error{
+				Status:  http.StatusBadGateway,
+				Message: fmt.Sprintf("persist scheduled_for: %v", err),
+			}
+		}
+		return BroadcastResult{
+			OK:           true,
+			BroadcastID:  broadcastID,
+			SendState:    "scheduled",
+			ScheduledFor: scheduledAt,
+			Preflight:    report,
+		}, nil
+	}
+
+	sentAt := s.currentTime().Format(time.RFC3339)
+	record.Set("send_state", "sent")
 	record.Set("sent_at", sentAt)
+	record.Set("scheduled_for", "")
 	if err := app.Save(record); err != nil {
 		return BroadcastResult{}, &Error{
 			Status:  http.StatusBadGateway,
@@ -1027,8 +1253,125 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 	return BroadcastResult{
 		OK:          true,
 		BroadcastID: broadcastID,
+		SendState:   "sent",
 		SentAt:      sentAt,
+		Preflight:   report,
 	}, nil
+}
+
+// ReconcileBroadcast queries Resend GetBroadcast for an issue with resend_broadcast_id set
+// and updates send_state, sent_at, and scheduled_for safely. It clears the broadcast ID only
+// when Resend confirms the broadcast is still a draft or does not exist (404).
+func (s *Service) ReconcileBroadcast(ctx context.Context, app core.App, record *core.Record) (ReconcileResult, error) {
+	if record == nil {
+		return ReconcileResult{}, &Error{
+			Status:  http.StatusNotFound,
+			Message: "Newsletter issue not found.",
+		}
+	}
+	broadcastID := strings.TrimSpace(record.GetString("resend_broadcast_id"))
+	if broadcastID == "" {
+		return ReconcileResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: "No broadcast ID is recorded for this issue.",
+		}
+	}
+	cfg := siteconfig.Load(app)
+	if cfg.ResendAPIKey == "" {
+		return ReconcileResult{}, &Error{
+			Status:  http.StatusServiceUnavailable,
+			Message: "RESEND_API_KEY is not configured.",
+		}
+	}
+
+	client := s.newSender(cfg.ResendAPIKey)
+	status, err := client.GetBroadcast(ctx, broadcastID)
+	if err != nil {
+		errText := strings.ToLower(err.Error())
+		if strings.Contains(errText, "returned 404") || strings.Contains(errText, "not_found") {
+			record.Set("resend_broadcast_id", "")
+			record.Set("send_state", "unsent")
+			record.Set("scheduled_for", "")
+			if saveErr := app.Save(record); saveErr != nil {
+				return ReconcileResult{}, saveErr
+			}
+			return ReconcileResult{
+				OK:           true,
+				RemoteStatus: "missing",
+				SendState:    "unsent",
+				Cleared:      true,
+			}, nil
+		}
+		return ReconcileResult{}, &Error{
+			Status:  http.StatusBadGateway,
+			Message: fmt.Sprintf("Failed to fetch broadcast status from Resend: %v", err),
+		}
+	}
+
+	remote := strings.ToLower(strings.TrimSpace(status.Status))
+	switch remote {
+	case "sent":
+		sentAt := strings.TrimSpace(status.SentAt)
+		if sentAt == "" {
+			sentAt = s.currentTime().Format(time.RFC3339)
+		}
+		record.Set("send_state", "sent")
+		record.Set("sent_at", sentAt)
+		record.Set("scheduled_for", "")
+		if saveErr := app.Save(record); saveErr != nil {
+			return ReconcileResult{}, saveErr
+		}
+		return ReconcileResult{
+			OK:           true,
+			BroadcastID:  broadcastID,
+			RemoteStatus: remote,
+			SendState:    "sent",
+			SentAt:       sentAt,
+		}, nil
+
+	case "scheduled", "queued":
+		sched := strings.TrimSpace(status.ScheduledAt)
+		record.Set("send_state", "scheduled")
+		if sched != "" {
+			record.Set("scheduled_for", sched)
+		}
+		if saveErr := app.Save(record); saveErr != nil {
+			return ReconcileResult{}, saveErr
+		}
+		return ReconcileResult{
+			OK:           true,
+			BroadcastID:  broadcastID,
+			RemoteStatus: remote,
+			SendState:    "scheduled",
+			ScheduledFor: record.GetString("scheduled_for"),
+		}, nil
+
+	case "draft":
+		record.Set("resend_broadcast_id", "")
+		record.Set("send_state", "unsent")
+		record.Set("scheduled_for", "")
+		if saveErr := app.Save(record); saveErr != nil {
+			return ReconcileResult{}, saveErr
+		}
+		return ReconcileResult{
+			OK:           true,
+			RemoteStatus: remote,
+			SendState:    "unsent",
+			Cleared:      true,
+		}, nil
+
+	default:
+		record.Set("send_state", "needs_reconciliation")
+		if saveErr := app.Save(record); saveErr != nil {
+			return ReconcileResult{}, saveErr
+		}
+		return ReconcileResult{
+			OK:           true,
+			BroadcastID:  broadcastID,
+			RemoteStatus: remote,
+			SendState:    "needs_reconciliation",
+		}, nil
+	}
 }
 
 // SendWelcomeBestEffort renders and sends a welcome email, logging warnings on failure.
@@ -1107,27 +1450,293 @@ func (s *Service) SendSubmissionAlertBestEffort(
 	}
 }
 
-func loadPublishedIssueForSend(app core.App, slug string) (*catalog.IssueDetail, *core.Record, error) {
-	issue, record, err := catalog.LoadIssueBySlug(app, slug, false)
-	if err != nil {
-		if _, _, draftErr := catalog.LoadIssueBySlug(app, slug, true); draftErr == nil {
-			return nil, nil, &Error{
-				Status:  http.StatusBadRequest,
-				Message: "Issue must be published before sending.",
+// PromoteSubmission converts a community submission into a draft linkCard block,
+// issue_events row (plus optional draft event record), or featured_projects record
+// attached to the target issue, atomically recording submissions.status and promoted_ref.
+func (s *Service) PromoteSubmission(
+	app core.App,
+	submissionID string,
+	target string,
+	issueID string,
+	createDraftEvent bool,
+) (PromoteResult, error) {
+	target = strings.TrimSpace(target)
+	if target != "linkCard" && target != "event" && target != "project" {
+		return PromoteResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: "target must be linkCard, event, or project.",
+		}
+	}
+
+	var result PromoteResult
+	err := app.RunInTransaction(func(txApp core.App) error {
+		sub, err := txApp.FindRecordById("submissions", strings.TrimSpace(submissionID))
+		if err != nil {
+			return &Error{
+				Status:  http.StatusNotFound,
+				Message: "Submission not found.",
 			}
 		}
-		return nil, nil, &Error{
-			Status:  http.StatusNotFound,
-			Message: "Newsletter issue not found.",
-		}
-	}
 
-	if record.GetString("sent_at") != "" || record.GetString("resend_broadcast_id") != "" {
-		return nil, nil, &Error{
-			Status:  http.StatusConflict,
-			Message: "This issue has already been sent.",
+		issueRec, err := txApp.FindRecordById("newsletter_issues", strings.TrimSpace(issueID))
+		if err != nil {
+			// Fall back to slug lookup for convenience.
+			issueRec, err = txApp.FindFirstRecordByData("newsletter_issues", "slug", strings.TrimSpace(issueID))
+			if err != nil {
+				return &Error{
+					Status:  http.StatusNotFound,
+					Message: "Target newsletter issue not found.",
+				}
+			}
 		}
-	}
 
-	return issue, record, nil
+		issueSlug := issueRec.GetString("slug")
+		subKind := sub.GetString("kind")
+		subTitle := strings.TrimSpace(sub.GetString("title"))
+		subURL := strings.TrimSpace(sub.GetString("url"))
+		subDesc := strings.TrimSpace(sub.GetString("description"))
+		subLoc := strings.TrimSpace(sub.GetString("location_label"))
+		subWhen := strings.TrimSpace(sub.GetString("when_label"))
+		subName := strings.TrimSpace(sub.GetString("submitter_name"))
+
+		switch target {
+		case "linkCard":
+			if !issuedoc.IsSafeHTTPURL(subURL) {
+				return &Error{
+					Status:  http.StatusBadRequest,
+					Message: "Submission must have a valid http:// or https:// URL to promote as a link card.",
+				}
+			}
+			detail, err := catalog.BuildIssueDetail(txApp, issueRec)
+			if err != nil {
+				return err
+			}
+			doc := detail.Document
+			if doc.Version != issuedoc.SchemaVersion {
+				doc = issuedoc.Document{Version: issuedoc.SchemaVersion, Blocks: []issuedoc.Block{}}
+			}
+			cardKind := "link"
+			if subKind == "project" {
+				cardKind = "launch"
+			} else if subKind == "idea" {
+				cardKind = "article"
+			}
+			blockID := fmt.Sprintf("sub-%s", sub.Id)
+			for _, b := range doc.Blocks {
+				if b.ID == blockID {
+					blockID = fmt.Sprintf("sub-%s-%d", sub.Id, s.currentTime().Unix())
+					break
+				}
+			}
+			note := subDesc
+			if len(note) > 220 {
+				note = strings.TrimSpace(note[:217]) + "..."
+			}
+			doc.Blocks = append(doc.Blocks, issuedoc.Block{
+				ID:    blockID,
+				Type:  "linkCard",
+				Kind:  cardKind,
+				Title: subTitle,
+				URL:   subURL,
+				Note:  note,
+			})
+			allowedMedia := make(map[string]bool)
+			for _, mf := range issueRec.GetStringSlice("media") {
+				allowedMedia[mf] = true
+			}
+			if err := issuedoc.ValidateBlocks(doc, allowedMedia); err != nil {
+				return &Error{
+					Status:  http.StatusBadRequest,
+					Message: fmt.Sprintf("Failed to validate updated issue blocks: %v", err),
+				}
+			}
+			encoded, err := json.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			issueRec.Set("blocks", string(encoded))
+			if err := txApp.Save(issueRec); err != nil {
+				return err
+			}
+			ref := "issue:" + issueSlug
+			sub.Set("status", "reviewed")
+			sub.Set("promoted_ref", ref)
+			if err := txApp.Save(sub); err != nil {
+				return err
+			}
+			result = PromoteResult{
+				OK:          true,
+				Target:      target,
+				IssueID:     issueRec.Id,
+				IssueSlug:   issueSlug,
+				Status:      "reviewed",
+				PromotedRef: ref,
+				CreatedID:   blockID,
+			}
+
+		case "event":
+			ieCol, err := txApp.FindCollectionByNameOrId("issue_events")
+			if err != nil {
+				return err
+			}
+			existing, _ := txApp.FindRecordsByFilter("issue_events", "issue = {:issue}", "sort", 0, 0, dbx.Params{"issue": issueRec.Id})
+			nextSort := 0
+			for _, r := range existing {
+				if r.GetInt("sort") >= nextSort {
+					nextSort = r.GetInt("sort") + 1
+				}
+			}
+
+			scope := inferSubmissionScope(subLoc, subTitle)
+			var linkedEventID string
+			if createDraftEvent {
+				evCol, err := txApp.FindCollectionByNameOrId("events")
+				if err != nil {
+					return err
+				}
+				evSlug := slugifyForPromotion(subTitle) + "-" + sub.Id
+				if len(evSlug) > 100 {
+					evSlug = evSlug[:100]
+				}
+				evRec := core.NewRecord(evCol)
+				evRec.Set("slug", evSlug)
+				evRec.Set("title", subTitle)
+				evRec.Set("summary", truncateString(subDesc, 500))
+				evRec.Set("description", subDesc)
+				evRec.Set("status", "scheduled")
+				evRec.Set("starts_at", s.currentTime().Add(7*24*time.Hour).Format("2006-01-02"))
+				evRec.Set("time_zone", "Asia/Manila")
+				locType := "physical"
+				if scope == "online" {
+					locType = "virtual"
+				}
+				evRec.Set("location_type", locType)
+				evRec.Set("venue_name", subLoc)
+				evRec.Set("registration_url", subURL)
+				evRec.Set("organizer_name", subName)
+				evRec.Set("published", false)
+				evRec.Set("is_sample", false)
+				if err := txApp.Save(evRec); err != nil {
+					return err
+				}
+				linkedEventID = evRec.Id
+			}
+
+			ie := core.NewRecord(ieCol)
+			ie.Set("issue", issueRec.Id)
+			if linkedEventID != "" {
+				ie.Set("event", linkedEventID)
+			}
+			ie.Set("title", subTitle)
+			ie.Set("url", subURL)
+			ie.Set("when_label", subWhen)
+			ie.Set("location_label", subLoc)
+			ie.Set("scope", scope)
+			ie.Set("organizer", subName)
+			ie.Set("note", truncateString(subDesc, 500))
+			ie.Set("sort", nextSort)
+			if err := txApp.Save(ie); err != nil {
+				return err
+			}
+
+			ref := "issue:" + issueSlug + ":event:" + ie.Id
+			sub.Set("status", "reviewed")
+			sub.Set("promoted_ref", ref)
+			if err := txApp.Save(sub); err != nil {
+				return err
+			}
+			result = PromoteResult{
+				OK:          true,
+				Target:      target,
+				IssueID:     issueRec.Id,
+				IssueSlug:   issueSlug,
+				Status:      "reviewed",
+				PromotedRef: ref,
+				CreatedID:   ie.Id,
+			}
+
+		case "project":
+			if !issuedoc.IsSafeHTTPURL(subURL) {
+				return &Error{
+					Status:  http.StatusBadRequest,
+					Message: "Submission must have a valid http:// or https:// URL to promote as a featured project.",
+				}
+			}
+			projCol, err := txApp.FindCollectionByNameOrId("featured_projects")
+			if err != nil {
+				return err
+			}
+			existingProjs, _ := txApp.FindAllRecords("featured_projects")
+			nextSort := 0
+			for _, p := range existingProjs {
+				if p.GetInt("sort") >= nextSort {
+					nextSort = p.GetInt("sort") + 1
+				}
+			}
+
+			proj := core.NewRecord(projCol)
+			proj.Set("name", subTitle)
+			proj.Set("url", subURL)
+			proj.Set("builder", subName)
+			proj.Set("summary", truncateString(subDesc, 1500))
+			proj.Set("featured", true)
+			proj.Set("is_sample", false)
+			proj.Set("sort", nextSort)
+			if err := txApp.Save(proj); err != nil {
+				return err
+			}
+
+			ids := issueRec.GetStringSlice("featured_projects")
+			ids = append(ids, proj.Id)
+			issueRec.Set("featured_projects", ids)
+			if err := txApp.Save(issueRec); err != nil {
+				return err
+			}
+
+			ref := "project:" + proj.Id
+			sub.Set("status", "featured")
+			sub.Set("promoted_ref", ref)
+			if err := txApp.Save(sub); err != nil {
+				return err
+			}
+			result = PromoteResult{
+				OK:          true,
+				Target:      target,
+				IssueID:     issueRec.Id,
+				IssueSlug:   issueSlug,
+				Status:      "featured",
+				PromotedRef: ref,
+				CreatedID:   proj.Id,
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return PromoteResult{}, err
+	}
+	return result, nil
+}
+
+var promoNonSlugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slugifyForPromotion(s string) string {
+	cleaned := strings.ToLower(strings.TrimSpace(s))
+	cleaned = promoNonSlugRe.ReplaceAllString(cleaned, "-")
+	cleaned = strings.Trim(cleaned, "-")
+	if cleaned == "" {
+		return "event"
+	}
+	return cleaned
+}
+
+func inferSubmissionScope(loc, title string) string {
+	combined := strings.ToLower(loc + " " + title)
+	if strings.Contains(combined, "davao") {
+		return "davao"
+	}
+	if strings.Contains(combined, "online") || strings.Contains(combined, "virtual") || strings.Contains(combined, "zoom") || strings.Contains(combined, "discord") {
+		return "online"
+	}
+	return "ph"
 }

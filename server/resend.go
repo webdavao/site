@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/pocketbase/pocketbase"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/spf13/cobra"
 
@@ -16,6 +15,13 @@ import (
 )
 
 func writeNewsletterError(re *core.RequestEvent, err error) error {
+	var pfErr *newsletter.PreflightError
+	if errors.As(err, &pfErr) {
+		return re.JSON(http.StatusUnprocessableEntity, map[string]any{
+			"error":     pfErr.Message,
+			"preflight": pfErr.Report,
+		})
+	}
 	var nlErr *newsletter.Error
 	if errors.As(err, &nlErr) {
 		return re.JSON(nlErr.Status, map[string]string{"error": nlErr.Message})
@@ -55,49 +61,8 @@ func registerNewsletterEmail(app core.App, svc *newsletter.Service) {
 			return re.JSON(http.StatusOK, res)
 		})
 
-		adminGroup := e.Router.Group("/api/admin/newsletter")
-		adminGroup.Bind(apis.RequireSuperuserAuth())
-
-		adminGroup.GET("/{slug}/preview-email", func(re *core.RequestEvent) error {
-			slug := re.Request.PathValue("slug")
-			rendered, err := svc.PreviewIssue(re.Request.Context(), re.App, slug)
-			if err != nil {
-				return writeNewsletterError(re, err)
-			}
-
-			if re.Request.URL.Query().Get("format") == "json" {
-				return re.JSON(http.StatusOK, rendered)
-			}
-			return re.HTML(http.StatusOK, rendered.HTML)
-		})
-
-		adminGroup.POST("/{slug}/test-email", func(re *core.RequestEvent) error {
-			slug := re.Request.PathValue("slug")
-			var body struct {
-				To string `json:"to"`
-			}
-			if err := re.BindBody(&body); err != nil {
-				return re.JSON(http.StatusBadRequest, map[string]string{
-					"error": "Invalid request body.",
-				})
-			}
-
-			res, err := svc.SendTestIssue(re.Request.Context(), re.App, slug, body.To)
-			if err != nil {
-				return writeNewsletterError(re, err)
-			}
-			return re.JSON(http.StatusOK, res)
-		})
-
-		adminGroup.POST("/{slug}/send", func(re *core.RequestEvent) error {
-			slug := re.Request.PathValue("slug")
-			res, err := svc.BroadcastIssue(re.Request.Context(), re.App, slug)
-			if err != nil {
-				return writeNewsletterError(re, err)
-			}
-			return re.JSON(http.StatusOK, res)
-		})
-
+		// Legacy /api/admin/newsletter/{slug}/... routes are registered in admin_newsletter.go
+		// alongside /issues/{id} and /subscribers/... to avoid Go ServeMux wildcard conflicts.
 		return e.Next()
 	})
 }
