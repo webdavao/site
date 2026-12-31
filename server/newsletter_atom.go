@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/webdavao/site/server/internal/catalog"
 	"github.com/webdavao/site/server/internal/siteconfig"
+	"github.com/webdavao/site/server/internal/timeutil"
 )
 
 func escapeXML(s string) string {
@@ -34,24 +34,12 @@ func escapeXML(s string) string {
 	return b.String()
 }
 
-func formatAtomTimestamp(raw string) string {
-	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw)); err == nil {
-		return t.UTC().Format("2006-01-02T15:04:05Z")
-	}
-	if len(strings.TrimSpace(raw)) == 10 {
-		if t, err := time.Parse("2006-01-02", strings.TrimSpace(raw)); err == nil {
-			return t.UTC().Format("2006-01-02T15:04:05Z")
-		}
-	}
-	return "1970-01-01T00:00:00Z"
-}
-
 // renderNewsletterAtom renders the Atom feed for published newsletter issues.
 func renderNewsletterAtom(origin string, issues []catalog.IssueSummary) string {
-	feedUpdated := "1970-01-01T00:00:00Z"
+	feedUpdated := timeutil.AtomFallbackTimestamp
 	if len(issues) > 0 {
 		for _, issue := range issues {
-			ts := formatAtomTimestamp(issue.PublishedAt)
+			ts := timeutil.FormatAtomTimestamp(issue.PublishedAt)
 			if ts > feedUpdated {
 				feedUpdated = ts
 			}
@@ -71,7 +59,7 @@ func renderNewsletterAtom(origin string, issues []catalog.IssueSummary) string {
 
 	for _, issue := range issues {
 		issueURL := siteconfig.AbsoluteURL(origin, "/newsletter/"+url.PathEscape(issue.Slug))
-		updated := formatAtomTimestamp(issue.PublishedAt)
+		updated := timeutil.FormatAtomTimestamp(issue.PublishedAt)
 		b.WriteString("  <entry>\n")
 		b.WriteString(fmt.Sprintf("    <id>%s</id>\n", escapeXML(issueURL)))
 		b.WriteString(fmt.Sprintf("    <title>%s</title>\n", escapeXML(issue.Title)))
