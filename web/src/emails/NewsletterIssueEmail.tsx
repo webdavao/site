@@ -147,7 +147,7 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
                 className="mb-[12px] rounded-[8px] border border-solid border-[#D4E6D6] bg-[#FFFFFF] px-[14px] py-[12px]"
               >
                 <Text className="m-0 text-[15px] leading-[22px] font-bold text-[#16321D]">
-                  {eventHref ? (
+                  {isSafeHttpUrl(eventHref) ? (
                     <Link href={eventHref} className="text-[#16321D] underline">
                       {ev.title}
                     </Link>
@@ -225,9 +225,13 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
               className="mb-[12px] rounded-[8px] border border-solid border-[#D4E6D6] bg-[#FFFFFF] px-[14px] py-[12px]"
             >
               <Text className="m-0 text-[15px] leading-[22px] font-bold text-[#16321D]">
-                <Link href={project.url} className="text-[#16321D] underline">
-                  {project.name}
-                </Link>
+                {isSafeHttpUrl(project.url) ? (
+                  <Link href={project.url} className="text-[#16321D] underline">
+                    {project.name}
+                  </Link>
+                ) : (
+                  project.name
+                )}
               </Text>
               {project.builder ? (
                 <Text className="m-0 mt-[2px] text-[13px] leading-[19px] text-[#4A6650]">
@@ -239,19 +243,21 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
                   {project.summary}
                 </Text>
               ) : null}
-              <Text className="m-0 mt-[6px] text-[13px] leading-[19px]">
-                <Link href={project.url} className="text-[#2E6F42] underline">
-                  Visit project
-                </Link>
-                {project.repoUrl ? (
-                  <>
-                    {' · '}
+              {isSafeHttpUrl(project.url) || isSafeHttpUrl(project.repoUrl) ? (
+                <Text className="m-0 mt-[6px] text-[13px] leading-[19px]">
+                  {isSafeHttpUrl(project.url) ? (
+                    <Link href={project.url} className="text-[#2E6F42] underline">
+                      Visit project
+                    </Link>
+                  ) : null}
+                  {isSafeHttpUrl(project.url) && isSafeHttpUrl(project.repoUrl) ? ' · ' : null}
+                  {isSafeHttpUrl(project.repoUrl) ? (
                     <Link href={project.repoUrl} className="text-[#2E6F42] underline">
                       Source code
                     </Link>
-                  </>
-                ) : null}
-              </Text>
+                  ) : null}
+                </Text>
+              ) : null}
             </Section>
           ))}
         </Section>

@@ -62,6 +62,15 @@ export function SubmissionsTab({
     }
   }, [issues, targetIssueId]);
 
+  useEffect(() => {
+    if (!promoting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPromoting(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [promoting]);
+
   const openPromote = (sub: AdminSubmission) => {
     setPromoting(sub);
     setNotice(null);
@@ -214,7 +223,10 @@ export function SubmissionsTab({
           role="dialog"
           aria-modal="true"
           aria-labelledby="promote-dialog-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPromoting(null);
+          }}
         >
           <div className="w-full max-w-[30rem] rounded-[0.85rem] border border-[var(--border)] bg-[var(--bg)] p-5 grid gap-4">
             <div className="grid gap-1">
@@ -271,7 +283,7 @@ export function SubmissionsTab({
               </label>
             ) : null}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
               <button
                 type="button"
                 className={BTN_SECONDARY}

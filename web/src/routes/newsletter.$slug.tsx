@@ -6,7 +6,7 @@ import { SecondaryHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SubscribeWell } from '@/components/SubscribeWell';
 import { issueDetailQueryOptions, siteInfoQueryOptions } from '@/lib/api';
-import { isSafeHttpUrl, normalizeIssueDocument } from '@/lib/blocks';
+import { isSafeHref, isSafeHttpUrl, normalizeIssueDocument } from '@/lib/blocks';
 import { formatIssueDate } from '@/lib/dates';
 import { scopeLabel } from '@/lib/format';
 import { pageHead } from '@/lib/seo';
@@ -110,7 +110,7 @@ function NewsletterIssuePage() {
                         >
                           {ev.title}
                         </Link>
-                      ) : ev.url ? (
+                      ) : isSafeHref(ev.url) ? (
                         <a
                           href={ev.url}
                           target="_blank"
@@ -217,15 +217,21 @@ function NewsletterIssuePage() {
                     className="bg-[var(--surface)] border border-[var(--border)] rounded-[0.75rem] p-4 grid gap-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <a
-                        href={project.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-bold text-[1.04rem] text-[var(--ink)] hover:text-[var(--accent-strong)] inline-flex items-center gap-1"
-                      >
-                        {project.name}
-                        <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
-                      </a>
+                      {isSafeHref(project.url) ? (
+                        <a
+                          href={project.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-bold text-[1.04rem] text-[var(--ink)] hover:text-[var(--accent-strong)] inline-flex items-center gap-1"
+                        >
+                          {project.name}
+                          <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <span className="font-bold text-[1.04rem] text-[var(--ink)]">
+                          {project.name}
+                        </span>
+                      )}
                       {project.isSample ? (
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.72rem] font-semibold bg-[var(--secondary)] text-[var(--ink-muted)] border border-[var(--border)]">
                           Sample
@@ -244,10 +250,12 @@ function NewsletterIssuePage() {
                     ) : null}
 
                     <div className="flex flex-wrap gap-4 text-[0.85rem]">
-                      <a href={project.url} target="_blank" rel="noreferrer">
-                        Visit project
-                      </a>
-                      {project.repoUrl ? (
+                      {isSafeHref(project.url) ? (
+                        <a href={project.url} target="_blank" rel="noreferrer">
+                          Visit project
+                        </a>
+                      ) : null}
+                      {isSafeHref(project.repoUrl) ? (
                         <a href={project.repoUrl} target="_blank" rel="noreferrer">
                           Source code
                         </a>

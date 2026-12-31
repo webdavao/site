@@ -14,7 +14,6 @@ import {
 import type {
   CalloutTone,
   HeadingLevel,
-  InlineMark,
   InlineNode,
   IssueBlock,
   LinkCardKind,
@@ -777,6 +776,3 @@ export function BlockEditor({
     </div>
   );
 }
-
-// Re-export InlineMark to prevent accidental unused import notices in consumer checks.
-export type { InlineMark };

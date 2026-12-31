@@ -19,7 +19,7 @@ export const TEXTAREA_CLS =
   'w-full px-3 py-2 rounded-[0.5rem] border border-[var(--input-border)] bg-[var(--surface)] text-[var(--ink)] text-[0.9rem] leading-[1.55] placeholder:text-[var(--ink-muted)]/70 resize-y';
 
 export const SELECT_CLS =
-  'h-[2.5rem] px-2.5 rounded-[0.5rem] border border-[var(--input-border)] bg-[var(--surface)] text-[var(--ink)] text-[0.88rem]';
+  'h-[2.5rem] min-w-0 max-w-full px-2.5 rounded-[0.5rem] border border-[var(--input-border)] bg-[var(--surface)] text-[var(--ink)] text-[0.88rem]';
 
 export const LABEL_CLS = 'block text-[0.8rem] font-semibold text-[var(--ink)] mb-1';
 

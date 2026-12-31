@@ -110,6 +110,17 @@ export function isSafeHttpUrl(raw?: string | null): boolean {
   }
 }
 
+/** Allows absolute http/https URLs and root-relative paths (rejecting protocol-relative // URLs). */
+export function isSafeHref(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return true;
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
 export function normalizeIssueDocument(
   doc?: IssueDocument | null,
   legacyIntro?: string,

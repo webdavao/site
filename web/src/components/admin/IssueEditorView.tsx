@@ -490,10 +490,41 @@ export function IssueEditorView({
     }
   };
 
+  useEffect(() => {
+    if (!testDialogOpen && !sendDialogOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (testDialogOpen) setTestDialogOpen(false);
+      if (sendDialogOpen) setSendDialogOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [testDialogOpen, sendDialogOpen]);
+
   const webDoc: IssueDocument = useMemo(
     () => ({ version: 1, blocks }),
     [blocks],
   );
+
+  const effectiveMedia = useMemo(() => {
+    const unsavedRefs = new Set(
+      blocks
+        .filter((b): b is Extract<IssueBlock, { type: 'image' }> => b.type === 'image')
+        .map((b) => b.mediaFile.trim())
+        .filter(Boolean),
+    );
+    return (issue?.media || []).map((m) => ({
+      ...m,
+      inUse: m.inUse || unsavedRefs.has(m.filename),
+    }));
+  }, [issue?.media, blocks]);
+
+  const previewProjects = useMemo(() => {
+    if (!issue) return [];
+    return featuredIds
+      .map((pid) => issue.availableProjects.find((p) => p.id === pid))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  }, [issue, featuredIds]);
 
   const expectedSendPhrase = meta ? `SEND #${String(Number(meta.issueNumber) || 0).padStart(2, '0')}` : 'SEND #00';
   const confirmMatches =
@@ -526,7 +557,7 @@ export function IssueEditorView({
   }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4 min-w-0">
       {/* Editor header action bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
@@ -655,9 +686,9 @@ export function IssueEditorView({
       </div>
 
       {/* Split-pane workspace */}
-      <div className="grid gap-6 min-[1100px]:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] items-start">
+      <div className="grid grid-cols-1 gap-6 min-[1100px]:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] items-start min-w-0">
         {/* LEFT PANE: Editor */}
-        <div className={`grid gap-6 min-w-0 ${narrowPane === 'preview' ? 'hidden min-[1100px]:grid' : ''}`}>
+        <div className={`grid grid-cols-1 gap-6 min-w-0 ${narrowPane === 'preview' ? 'hidden min-[1100px]:grid' : ''}`}>
           {/* Collapsible Metadata */}
           <section className="rounded-[0.75rem] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
             <button
@@ -819,7 +850,7 @@ export function IssueEditorView({
             <h2 className="m-0 text-[1.15rem] font-bold">Editorial blocks</h2>
             <BlockEditor
               blocks={blocks}
-              media={issue.media || []}
+              media={effectiveMedia}
               onChange={(next) => {
                 setBlocks(next);
                 markDirty();
@@ -865,9 +896,9 @@ export function IssueEditorView({
             </div>
 
             {/* Attach existing published event or add external */}
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 min-w-0">
               <select
-                className={`${SELECT_CLS} flex-1 min-w-[200px]`}
+                className={`${SELECT_CLS} flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px]`}
                 aria-label="Select published event"
                 value={selectedLocalEventId}
                 onChange={(e) => setSelectedLocalEventId(e.target.value)}
@@ -1064,9 +1095,9 @@ export function IssueEditorView({
           <section className="grid gap-3 pt-4 border-t border-[var(--border)]">
             <h2 className="m-0 text-[1.15rem] font-bold">Built in Davao</h2>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 min-w-0">
               <select
-                className={`${SELECT_CLS} flex-1 min-w-[200px]`}
+                className={`${SELECT_CLS} flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px]`}
                 aria-label="Select featured project"
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
@@ -1247,6 +1278,30 @@ export function IssueEditorView({
                     ))}
                   </div>
                 ) : null}
+                {previewProjects.length > 0 ? (
+                  <div className="pt-3 border-t border-[var(--border)] grid gap-2">
+                    <h3 className="m-0 text-[1.1rem] font-bold">Built in Davao</h3>
+                    {previewProjects.map((project) => (
+                      <div
+                        key={project.id}
+                        className="rounded-[0.6rem] border border-[var(--border)] bg-[var(--surface)] p-3 text-[0.88rem] grid gap-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold">{project.name}</span>
+                          {project.isSample ? <StatusPill tone="warn">Sample</StatusPill> : null}
+                        </div>
+                        {project.builder ? (
+                          <p className="m-0 text-[0.8rem] text-[var(--ink-muted)]">
+                            Built by {project.builder}
+                          </p>
+                        ) : null}
+                        {project.summary ? (
+                          <p className="m-0 text-[var(--ink)]">{project.summary}</p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -1303,7 +1358,10 @@ export function IssueEditorView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="test-email-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTestDialogOpen(false);
+          }}
         >
           <form
             onSubmit={handleSendTest}
@@ -1383,6 +1441,9 @@ export function IssueEditorView({
           aria-modal="true"
           aria-labelledby="preflight-send-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSendDialogOpen(false);
+          }}
         >
           <form
             onSubmit={handleBroadcast}
