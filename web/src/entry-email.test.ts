@@ -24,11 +24,13 @@ describe('entry-email', () => {
     expect(rendered.text).not.toContain('<');
   });
 
-  it('renders welcome email with subject, latest issue link, and clean plain text', async () => {
+  it('renders welcome email with subject, latest issue link, cadence copy, location, and clean plain text', async () => {
     const rendered = await emails.render('welcome', WelcomeEmail.PreviewProps);
 
     expect(rendered.subject).toBe('Welcome to webDavao Newsletter');
     expect(rendered.html).toContain('dev@davao.example');
+    expect(rendered.html).toContain('We send one email a week.');
+    expect(rendered.html).toContain('Davao City, Philippines');
     expect(rendered.html).toContain('https://webdavao.org/newsletter/issue-01');
     expect(rendered.html).toContain('https://webdavao.org/events');
     expect(rendered.html).toContain('https://webdavao.org/submit');
@@ -36,19 +38,25 @@ describe('entry-email', () => {
     expect(rendered.text).not.toContain('<');
   });
 
-  it('renders welcome email with Go-shaped flat latestIssueTitle and latestIssueUrl props', async () => {
+  it('renders welcome email with Go-shaped latestIssue object without issueNumber', async () => {
     const rendered = await emails.render('welcome', {
       siteName: 'webDavao Newsletter',
       origin: 'https://webdavao.org',
       contactEmail: 'hello@webdavao.org',
       email: 'dev@davao.example',
-      latestIssueTitle: 'Local-first demos and December meetups',
-      latestIssueUrl: 'https://webdavao.org/newsletter/issue-01',
+      latestIssue: {
+        title: 'Local-first demos and December meetups',
+        url: 'https://webdavao.org/newsletter/issue-01',
+      },
+      scheduleSentence: 'We send one email every two weeks.',
+      senderLocation: 'Davao City, Philippines',
     });
 
     expect(rendered.subject).toBe('Welcome to webDavao Newsletter');
+    expect(rendered.html).toContain('We send one email every two weeks.');
     expect(rendered.html).toContain('Local-first demos and December meetups');
     expect(rendered.html).toContain('https://webdavao.org/newsletter/issue-01');
+    expect(rendered.html).not.toContain('Issue #');
   });
 
   it('renders submission alert email with subject, clickable url, and admin link', async () => {

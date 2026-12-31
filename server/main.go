@@ -20,6 +20,7 @@ import (
 
 	"github.com/webdavao/site/server/internal/mail"
 	"github.com/webdavao/site/server/internal/newsletter"
+	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
 	_ "github.com/webdavao/site/server/migrations"
 )
@@ -47,6 +48,8 @@ func main() {
 	})
 
 	nlService := newsletter.NewService(renderer, nil)
+	nlService.SetLimiter(ratelimit.NewSQLiteLimiter(app))
+	ratelimit.RegisterCleanupCron(app)
 	registerRoutes(app, publicDir, nlService)
 	registerSeedCommand(app)
 	registerSendIssueCommand(app, nlService)
@@ -104,6 +107,7 @@ func registerStatic(app core.App, dir string) {
 			"issue_picks",
 			"issue_events",
 			"featured_projects",
+			"site_settings",
 		},
 		IsPage: isSitePagePath,
 		Handler: pbadapter.HandlerOptions{Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {

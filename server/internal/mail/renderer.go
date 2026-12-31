@@ -13,6 +13,7 @@ import (
 
 	"github.com/webdavao/site/server/internal/catalog"
 	"github.com/webdavao/site/server/internal/siteconfig"
+	"github.com/webdavao/site/server/internal/timeutil"
 )
 
 // EmailPick represents a curated link or article in a newsletter issue email.
@@ -50,6 +51,7 @@ type NewsletterIssueEmailProps struct {
 	SiteName           string         `json:"siteName"`
 	Origin             string         `json:"origin"`
 	ContactEmail       string         `json:"contactEmail"`
+	SenderLocation     string         `json:"senderLocation,omitempty"`
 	IssueNumber        int            `json:"issueNumber"`
 	Slug               string         `json:"slug"`
 	Title              string         `json:"title"`
@@ -64,14 +66,23 @@ type NewsletterIssueEmailProps struct {
 	FeaturedProjects   []EmailProject `json:"featuredProjects"`
 }
 
+// WelcomeLatestIssue identifies the latest non-sample published issue linked from a welcome email.
+type WelcomeLatestIssue struct {
+	IssueNumber int    `json:"issueNumber,omitempty"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+}
+
 // WelcomeEmailProps matches the "welcome" template contract in web/src/entry-email.tsx.
 type WelcomeEmailProps struct {
-	SiteName         string `json:"siteName"`
-	Origin           string `json:"origin"`
-	ContactEmail     string `json:"contactEmail"`
-	Email            string `json:"email"`
-	LatestIssueTitle string `json:"latestIssueTitle,omitempty"`
-	LatestIssueURL   string `json:"latestIssueUrl,omitempty"`
+	SiteName         string              `json:"siteName"`
+	Origin           string              `json:"origin"`
+	ContactEmail     string              `json:"contactEmail"`
+	Email            string              `json:"email"`
+	LatestIssue      *WelcomeLatestIssue `json:"latestIssue,omitempty"`
+	CadenceAdjective string              `json:"cadenceAdjective,omitempty"`
+	ScheduleSentence string              `json:"scheduleSentence,omitempty"`
+	SenderLocation   string              `json:"senderLocation,omitempty"`
 }
 
 // SubmissionAlertEmailProps matches the "submissionAlert" template contract in web/src/entry-email.tsx.
@@ -263,12 +274,13 @@ func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubs
 		SiteName:           siteconfig.NewsletterName,
 		Origin:             cfg.Origin,
 		ContactEmail:       cfg.ContactEmail,
+		SenderLocation:     cfg.SenderLocation,
 		IssueNumber:        issue.IssueNumber,
 		Slug:               issue.Slug,
 		Title:              issue.Title,
 		Summary:            issue.Summary,
 		Intro:              issue.Intro,
-		PublishedDateLabel: formatPublishedDateLabel(issue.PublishedAt),
+		PublishedDateLabel: timeutil.FormatPublishedDateLabel(issue.PublishedAt),
 		WebURL:             siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(issue.Slug)),
 		UnsubscribeURL:     unsubscribeURL,
 		IsSample:           issue.IsSample,
@@ -276,24 +288,4 @@ func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubs
 		Events:             events,
 		FeaturedProjects:   projects,
 	}
-}
-
-func formatPublishedDateLabel(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	layouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05.000Z",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, trimmed); err == nil {
-			return t.UTC().Format("January 2, 2006")
-		}
-	}
-	return trimmed
 }

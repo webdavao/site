@@ -151,11 +151,17 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	welcomeText, _ := welcomeBody["text"].(string)
 	assertContainsAll(t, "welcome html", welcomeHTML,
 		"davao.builder@example.com",
-		"Local-first demos at the Davao Web Meetup (Sample)",
-		"https://webdavao.org/newsletter/issue-01-sample",
+		"Davao City, Philippines",
 		"https://webdavao.org/events",
 		"https://webdavao.org/submit",
 	)
+	assertContainsNone(t, "welcome html excludes sample issue", welcomeHTML,
+		"Local-first demos at the Davao Web Meetup (Sample)",
+		"issue-01-sample",
+	)
+	if got := welcomeBody["reply_to"]; got != "hello@webdavao.org" {
+		t.Fatalf("welcome reply_to = %v, want hello@webdavao.org", got)
+	}
 	assertContainsAll(t, "welcome text", strings.ToLower(welcomeText),
 		"welcome to webdavao newsletter",
 		"davao.builder@example.com",
@@ -272,6 +278,9 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	broadcastBody := calls[4].Body
 	if got := broadcastBody["subject"]; got != "webDavao Newsletter #01: Local-first demos at the Davao Web Meetup (Sample)" {
 		t.Fatalf("broadcast subject = %v", got)
+	}
+	if got := broadcastBody["reply_to"]; got != "hello@webdavao.org" {
+		t.Fatalf("broadcast reply_to = %v, want hello@webdavao.org", got)
 	}
 	broadcastHTML, _ := broadcastBody["html"].(string)
 	broadcastText, _ := broadcastBody["text"].(string)

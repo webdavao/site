@@ -210,8 +210,14 @@ func TestSubscribeFlowHoneypotValidationAndRateLimit(t *testing.T) {
 	if calls[0].Path != "/audiences/aud_test_123/contacts" || calls[1].Path != "/emails" {
 		t.Fatalf("unexpected Resend paths: %+v", calls)
 	}
+	if calls[1].Body["reply_to"] != "hello@webdavao.org" {
+		t.Fatalf("expected reply_to hello@webdavao.org on welcome email, got %v", calls[1].Body["reply_to"])
+	}
 	if len(renderer.welcomeCalls) != 1 {
 		t.Fatalf("expected 1 welcome render, got %d", len(renderer.welcomeCalls))
+	}
+	if renderer.welcomeCalls[0].LatestIssue != nil {
+		t.Fatalf("expected nil LatestIssue when no non-sample issue exists, got %+v", renderer.welcomeCalls[0].LatestIssue)
 	}
 
 	// 4. Duplicate active email returns 200 without sending duplicate welcome email.

@@ -8,51 +8,51 @@ export interface WelcomeEmailProps {
   origin?: string;
   contactEmail?: string;
   email: string;
-  latestIssueTitle?: string;
-  latestIssueUrl?: string;
   latestIssue?: {
-    issueNumber: number;
+    issueNumber?: number;
     title: string;
     url: string;
   } | null;
+  cadenceAdjective?: string;
+  scheduleSentence?: string;
+  senderLocation?: string;
   eventsUrl?: string;
   submitUrl?: string;
-  unsubscribeUrl?: string;
 }
 
 export const WelcomeEmail: EmailComponent<WelcomeEmailProps> = ({
   origin = DEFAULT_ORIGIN,
   email,
-  latestIssueTitle,
-  latestIssueUrl,
   latestIssue,
+  scheduleSentence = 'We send one email a week.',
+  senderLocation,
   eventsUrl,
   submitUrl,
-  unsubscribeUrl,
 }) => {
   const baseOrigin = origin.replace(/\/$/, '');
   const resolvedEventsUrl = eventsUrl ?? `${baseOrigin}/events`;
   const resolvedSubmitUrl = submitUrl ?? `${baseOrigin}/submit`;
-  const issueHref = latestIssueUrl || latestIssue?.url || '';
+  const issueHref = latestIssue?.url || '';
   const issueHeading = latestIssue
-    ? `Issue #${String(latestIssue.issueNumber).padStart(2, '0')}: ${latestIssue.title}`
-    : latestIssueTitle || '';
+    ? latestIssue.issueNumber && latestIssue.issueNumber > 0
+      ? `Issue #${String(latestIssue.issueNumber).padStart(2, '0')}: ${latestIssue.title}`
+      : latestIssue.title
+    : '';
 
   return (
     <EmailLayout
       origin={baseOrigin}
       title="Welcome to webDavao Newsletter"
       preview="You are subscribed to webDavao Newsletter."
-      unsubscribeUrl={unsubscribeUrl}
+      senderLocation={senderLocation}
     >
       <Heading as="h1" className="m-0 mb-[12px] text-[22px] leading-[28px] font-bold text-[#16321D]">
         Welcome to webDavao Newsletter
       </Heading>
 
       <Text className="m-0 mb-[14px] text-[15px] leading-[24px] text-[#16321D]">
-        You are subscribed with <strong>{email}</strong>. Each week we send one email with links to
-        web demos, articles, and launches. We also include Davao and Philippine tech events and
-        local web projects.
+        You are subscribed with <strong>{email}</strong>. {scheduleSentence} We share links to web
+        demos, articles, and launches, plus Davao and Philippine tech events and local web projects.
       </Text>
 
       {issueHref && issueHeading ? (
@@ -91,7 +91,9 @@ WelcomeEmail.PreviewProps = {
     title: 'Local-first SQLite in the browser, CSS anchor positioning, and December meetups',
     url: 'https://webdavao.org/newsletter/issue-01',
   },
+  cadenceAdjective: 'weekly',
+  scheduleSentence: 'We send one email a week.',
+  senderLocation: 'Davao City, Philippines',
   eventsUrl: 'https://webdavao.org/events',
   submitUrl: 'https://webdavao.org/submit',
-  unsubscribeUrl: '{{{RESEND_UNSUBSCRIBE_URL}}}',
 };

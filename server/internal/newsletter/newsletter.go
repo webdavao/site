@@ -9,7 +9,6 @@ import (
 	stdmail "net/mail"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,7 +18,13 @@ import (
 
 	"github.com/webdavao/site/server/internal/catalog"
 	"github.com/webdavao/site/server/internal/mail"
+	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
+)
+
+const (
+	defaultRateLimitMax    = 5
+	defaultRateLimitWindow = 10 * time.Minute
 )
 
 // SenderFactory creates a mail.Sender for the given API key.
@@ -81,67 +86,6 @@ type BroadcastResult struct {
 	SentAt      string `json:"sentAt"`
 }
 
-// IPRateLimiter enforces a sliding-window request limit per client IP.
-type IPRateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
-	now    func() time.Time
-}
-
-// NewIPRateLimiter constructs a sliding-window IP rate limiter.
-func NewIPRateLimiter(limit int, window time.Duration) *IPRateLimiter {
-	return &IPRateLimiter{
-		limit:  limit,
-		window: window,
-		hits:   make(map[string][]time.Time),
-		now:    time.Now,
-	}
-}
-
-// Allow reports whether a request from ip is allowed under the limiter's window.
-func (l *IPRateLimiter) Allow(ip string) bool {
-	if l == nil || l.limit <= 0 {
-		return true
-	}
-	key := strings.TrimSpace(ip)
-	if key == "" {
-		key = "unknown"
-	}
-
-	now := l.now()
-	cutoff := now.Add(-l.window)
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if len(l.hits) > 1000 {
-		for k, times := range l.hits {
-			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
-				delete(l.hits, k)
-			}
-		}
-	}
-
-	existing := l.hits[key]
-	valid := existing[:0]
-	for _, ts := range existing {
-		if !ts.Before(cutoff) {
-			valid = append(valid, ts)
-		}
-	}
-
-	if len(valid) >= l.limit {
-		l.hits[key] = valid
-		return false
-	}
-
-	valid = append(valid, now)
-	l.hits[key] = valid
-	return true
-}
-
 // ValidateEmail normalizes and validates a plain email address.
 func ValidateEmail(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -183,14 +127,14 @@ func ValidateHTTPURL(raw string) error {
 
 // Service owns newsletter subscriptions, community submissions, previews, test sends, and broadcasts.
 type Service struct {
-	renderer         mail.Renderer
-	newSender        SenderFactory
-	subscribeLimiter *IPRateLimiter
-	submitLimiter    *IPRateLimiter
+	renderer  mail.Renderer
+	newSender SenderFactory
+	limiter   ratelimit.Limiter
 }
 
 // NewService constructs a newsletter Service with injected mail ports.
 // Passing nil for senderFactory defaults to mail.NewResendClient.
+// Call SetLimiter to supply a persistent SQLite limiter in production.
 func NewService(renderer mail.Renderer, senderFactory SenderFactory) *Service {
 	if senderFactory == nil {
 		senderFactory = func(apiKey string) mail.Sender {
@@ -198,11 +142,26 @@ func NewService(renderer mail.Renderer, senderFactory SenderFactory) *Service {
 		}
 	}
 	return &Service{
-		renderer:         renderer,
-		newSender:        senderFactory,
-		subscribeLimiter: NewIPRateLimiter(5, 10*time.Minute),
-		submitLimiter:    NewIPRateLimiter(5, 10*time.Minute),
+		renderer:  renderer,
+		newSender: senderFactory,
+		limiter:   ratelimit.NewMemoryLimiter(),
 	}
+}
+
+// SetLimiter overrides the rate limiter used for subscribe and submit requests.
+func (s *Service) SetLimiter(limiter ratelimit.Limiter) {
+	if s == nil || limiter == nil {
+		return
+	}
+	s.limiter = limiter
+}
+
+func (s *Service) allow(ctx context.Context, prefix, clientIP string) (bool, error) {
+	if s == nil || s.limiter == nil {
+		return true, nil
+	}
+	allowed, _, err := s.limiter.Allow(ctx, ratelimit.HashKey(prefix, clientIP), defaultRateLimitMax, defaultRateLimitWindow)
+	return allowed, err
 }
 
 // Renderer exposes the configured email renderer for startup validation and shutdown.
@@ -220,7 +179,11 @@ func (s *Service) Subscribe(ctx context.Context, app core.App, clientIP string, 
 		return SubscribeResult{OK: true, Message: "You’re on the list."}, nil
 	}
 
-	if !s.subscribeLimiter.Allow(clientIP) {
+	allowed, err := s.allow(ctx, "sub:ip:", clientIP)
+	if err != nil {
+		return SubscribeResult{}, err
+	}
+	if !allowed {
 		return SubscribeResult{}, &Error{
 			Status:  http.StatusTooManyRequests,
 			Message: "Too many attempts. Please wait a few minutes and try again.",
@@ -294,7 +257,11 @@ func (s *Service) Submit(ctx context.Context, app core.App, clientIP string, req
 		return SubmitResult{OK: true, Message: "Thanks for sharing it with us."}, nil
 	}
 
-	if !s.submitLimiter.Allow(clientIP) {
+	allowed, err := s.allow(ctx, "submit:ip:", clientIP)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if !allowed {
 		return SubmitResult{}, &Error{
 			Status:  http.StatusTooManyRequests,
 			Message: "Too many submissions. Please try again in a few minutes.",
@@ -485,7 +452,14 @@ func (s *Service) SendTestIssue(ctx context.Context, app core.App, slug, rawTo s
 	}
 
 	client := s.newSender(cfg.ResendAPIKey)
-	emailID, err := client.SendEmail(ctx, cfg.ResendFrom, toEmail, rendered.Subject, rendered.HTML, rendered.Text)
+	emailID, err := client.SendEmail(ctx, mail.EmailRequest{
+		From:    cfg.ResendFrom,
+		To:      toEmail,
+		ReplyTo: cfg.ReplyToEmail,
+		Subject: rendered.Subject,
+		HTML:    rendered.HTML,
+		Text:    rendered.Text,
+	})
 	if err != nil {
 		return TestEmailResult{}, &Error{
 			Status:  http.StatusBadGateway,
@@ -533,7 +507,16 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 
 	client := s.newSender(cfg.ResendAPIKey)
 	broadcastName := fmt.Sprintf("webdavao-issue-%s", issue.Slug)
-	broadcastID, err := client.CreateBroadcast(ctx, cfg.ResendAudienceID, cfg.ResendFrom, rendered.Subject, rendered.HTML, rendered.Text, broadcastName)
+	broadcastID, err := client.CreateBroadcast(ctx, mail.BroadcastRequest{
+		AudienceID:     cfg.ResendAudienceID,
+		From:           cfg.ResendFrom,
+		ReplyTo:        cfg.ReplyToEmail,
+		Subject:        rendered.Subject,
+		HTML:           rendered.HTML,
+		Text:           rendered.Text,
+		Name:           broadcastName,
+		IdempotencyKey: fmt.Sprintf("broadcast-create-%s", issue.Slug),
+	})
 	if err != nil {
 		return BroadcastResult{}, &Error{
 			Status:  http.StatusBadGateway,
@@ -550,7 +533,7 @@ func (s *Service) BroadcastIssue(ctx context.Context, app core.App, slug string)
 		}
 	}
 
-	if err := client.SendBroadcast(ctx, broadcastID); err != nil {
+	if err := client.SendBroadcast(ctx, broadcastID, fmt.Sprintf("broadcast-send-%s", broadcastID)); err != nil {
 		return BroadcastResult{}, &Error{
 			Status:  http.StatusBadGateway,
 			Message: fmt.Sprintf("send broadcast: %v", err),
@@ -579,22 +562,28 @@ func (s *Service) SendWelcomeBestEffort(ctx context.Context, app core.App, cfg s
 		return
 	}
 	props := mail.WelcomeEmailProps{
-		SiteName:     siteconfig.NewsletterName,
-		Origin:       cfg.Origin,
-		ContactEmail: cfg.ContactEmail,
-		Email:        recipientEmail,
+		SiteName:         siteconfig.NewsletterName,
+		Origin:           cfg.Origin,
+		ContactEmail:     cfg.ContactEmail,
+		Email:            recipientEmail,
+		CadenceAdjective: cfg.CadenceAdjective,
+		ScheduleSentence: cfg.ScheduleSentence,
+		SenderLocation:   cfg.SenderLocation,
 	}
 
 	var latest []*core.Record
 	if err := app.RecordQuery("newsletter_issues").
-		AndWhere(dbx.HashExp{"status": "published"}).
+		AndWhere(dbx.HashExp{"status": "published", "is_sample": false}).
 		OrderBy("issue_number DESC", "published_at DESC").
 		Limit(1).
 		All(&latest); err == nil && len(latest) > 0 {
 		slug := latest[0].GetString("slug")
-		props.LatestIssueTitle = latest[0].GetString("title")
 		if slug != "" {
-			props.LatestIssueURL = siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(slug))
+			props.LatestIssue = &mail.WelcomeLatestIssue{
+				IssueNumber: latest[0].GetInt("issue_number"),
+				Title:       latest[0].GetString("title"),
+				URL:         siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(slug)),
+			}
 		}
 	}
 
@@ -605,7 +594,14 @@ func (s *Service) SendWelcomeBestEffort(ctx context.Context, app core.App, cfg s
 	}
 
 	client := s.newSender(cfg.ResendAPIKey)
-	if _, err := client.SendEmail(ctx, cfg.ResendFrom, recipientEmail, rendered.Subject, rendered.HTML, rendered.Text); err != nil {
+	if _, err := client.SendEmail(ctx, mail.EmailRequest{
+		From:    cfg.ResendFrom,
+		To:      recipientEmail,
+		ReplyTo: cfg.ReplyToEmail,
+		Subject: rendered.Subject,
+		HTML:    rendered.HTML,
+		Text:    rendered.Text,
+	}); err != nil {
 		app.Logger().Warn("failed to send welcome email", "email", recipientEmail, "error", err)
 	}
 }
@@ -627,7 +623,14 @@ func (s *Service) SendSubmissionAlertBestEffort(
 		return
 	}
 	client := s.newSender(cfg.ResendAPIKey)
-	if _, err := client.SendEmail(ctx, cfg.ResendFrom, cfg.AdminNotifyEmail, rendered.Subject, rendered.HTML, rendered.Text); err != nil {
+	if _, err := client.SendEmail(ctx, mail.EmailRequest{
+		From:    cfg.ResendFrom,
+		To:      cfg.AdminNotifyEmail,
+		ReplyTo: cfg.ReplyToEmail,
+		Subject: rendered.Subject,
+		HTML:    rendered.HTML,
+		Text:    rendered.Text,
+	}); err != nil {
 		app.Logger().Warn("failed to send submission alert email", "submission_id", record.Id, "error", err)
 		return
 	}
