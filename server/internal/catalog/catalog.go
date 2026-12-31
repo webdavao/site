@@ -134,11 +134,15 @@ type HomeResponse struct {
 func BuildSiteInfo(app core.App) SiteInfo {
 	cfg := siteconfig.Load(app)
 	return SiteInfo{
-		Origin:          cfg.Origin,
-		ContactEmail:    cfg.ContactEmail,
-		FacebookURL:     cfg.FacebookURL,
-		StateOfWebURL:   cfg.StateOfWebURL,
-		PWAPilipinasURL: cfg.PWAPilipinasURL,
+		Origin:           cfg.Origin,
+		ContactEmail:     cfg.ContactEmail,
+		FacebookURL:      cfg.FacebookURL,
+		StateOfWebURL:    cfg.StateOfWebURL,
+		PWAPilipinasURL:  cfg.PWAPilipinasURL,
+		CadenceAdjective: cfg.CadenceAdjective,
+		ScheduleSentence: cfg.ScheduleSentence,
+		SenderLocation:   cfg.SenderLocation,
+		NoticeVersion:    cfg.NoticeVersion,
 	}
 }
 
@@ -617,6 +621,7 @@ func LoadIssueBySlug(app core.App, slug string, allowDraft bool) (*IssueDetail, 
 }
 
 // LoadPublishedIssues returns summaries of all published newsletter issues sorted newest first.
+// Item counts are fetched in bulk to avoid per-issue N+1 queries.
 func LoadPublishedIssues(app core.App) ([]IssueSummary, error) {
 	records, err := app.FindRecordsByFilter(
 		"newsletter_issues",
@@ -628,13 +633,62 @@ func LoadPublishedIssues(app core.App) ([]IssueSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(records) == 0 {
+		return []IssueSummary{}, nil
+	}
+
+	issueIDs := make([]any, len(records))
+	for i, r := range records {
+		issueIDs[i] = r.Id
+	}
+
+	pickCounts, err := countByIssue(app, "issue_picks", issueIDs)
+	if err != nil {
+		return nil, err
+	}
+	eventCounts, err := countByIssue(app, "issue_events", issueIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	items := make([]IssueSummary, 0, len(records))
 	for _, r := range records {
-		detail, err := buildIssueDetail(app, r)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, detail.IssueSummary)
+		items = append(items, IssueSummary{
+			Slug:          r.GetString("slug"),
+			IssueNumber:   r.GetInt("issue_number"),
+			Title:         r.GetString("title"),
+			Summary:       r.GetString("summary"),
+			PublishedAt:   r.GetString("published_at"),
+			IsSample:      r.GetBool("is_sample"),
+			PicksCount:    pickCounts[r.Id],
+			EventsCount:   eventCounts[r.Id],
+			ProjectsCount: len(r.GetStringSlice("featured_projects")),
+		})
 	}
 	return items, nil
+}
+
+func countByIssue(app core.App, table string, issueIDs []any) (map[string]int, error) {
+	if len(issueIDs) == 0 {
+		return map[string]int{}, nil
+	}
+	type row struct {
+		Issue string `db:"issue"`
+		Total int    `db:"total"`
+	}
+	var rows []row
+	err := app.DB().
+		Select("issue", "COUNT(*) AS total").
+		From(table).
+		Where(dbx.In("issue", issueIDs...)).
+		GroupBy("issue").
+		All(&rows)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int, len(rows))
+	for _, r := range rows {
+		counts[r.Issue] = r.Total
+	}
+	return counts, nil
 }
