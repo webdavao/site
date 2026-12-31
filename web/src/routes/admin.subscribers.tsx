@@ -13,7 +13,13 @@ export const Route = createFileRoute('/admin/subscribers')({
 });
 
 function AdminSubscribersPage() {
-  const { setSyncBadge } = useAdminWorkspace();
+  const { auth, setSyncBadge } = useAdminWorkspace();
 
-  return <SyncHealthTab onUpdated={setSyncBadge} />;
+  return (
+    <SyncHealthTab
+      onUpdated={setSyncBadge}
+      resendConfigured={auth.resendConfigured}
+      audienceConfigured={auth.audienceConfigured}
+    />
+  );
 }

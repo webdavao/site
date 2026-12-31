@@ -307,6 +307,8 @@ export function BlockEditor({
           return (
             <div
               key={block.id}
+              id={`block-${block.id}`}
+              data-block-id={block.id}
               draggable
               onDragStart={(e) => {
                 setDragIndex(index);

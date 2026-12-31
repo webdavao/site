@@ -140,7 +140,7 @@ const NAV_LINK_INACTIVE =
 const ADMIN_NAV_ITEMS = [
   { to: '/admin' as const, label: 'Overview', exact: true },
   { to: '/admin/newsletter' as const, label: 'Newsletter', exact: false },
-  { to: '/admin/submissions' as const, label: 'Submissions', exact: false },
+  { to: '/admin/submissions' as const, label: 'Inbox', exact: false },
   { to: '/admin/subscribers' as const, label: 'Subscribers', exact: false, showSyncBadge: true },
   { to: '/admin/settings' as const, label: 'Settings', exact: false },
 ];

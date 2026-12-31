@@ -5,7 +5,7 @@ import { useAdminWorkspace } from '@/components/admin/AdminWorkspaceContext';
 export const Route = createFileRoute('/admin/submissions')({
   head: () => ({
     meta: [
-      { title: 'Submissions · webDavao Admin' },
+      { title: 'Inbox · webDavao Admin' },
       { name: 'robots', content: 'noindex,nofollow' },
     ],
   }),

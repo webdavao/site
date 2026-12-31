@@ -185,7 +185,8 @@ export interface AdminPreviewResponse {
 
 export interface AdminSubmission {
   id: string;
-  kind: 'project' | 'event' | 'idea';
+  kind: 'link' | 'project' | 'event' | 'idea';
+  source: 'community' | 'editor';
   title: string;
   url: string;
   locationLabel: string;
@@ -216,6 +217,24 @@ export interface AdminSyncHealthResponse {
     lastSyncError: string;
     confirmedAt: string;
   }>;
+}
+
+export interface AdminSubscriberRow {
+  id: string;
+  email: string;
+  status: 'active' | 'pending_confirm' | 'pending_sync' | 'sync_failed' | 'unsubscribed';
+  source: string;
+  syncAttempts: number;
+  nextSyncAt: string;
+  lastSyncError: string;
+  confirmedAt: string;
+  createdAt: string;
+}
+
+export interface AdminSubscribersResponse {
+  items: AdminSubscriberRow[];
+  total: number;
+  counts: AdminSyncHealthResponse['counts'];
 }
 
 export interface AdminSettings {
@@ -422,18 +441,49 @@ export const adminApi = {
       body: JSON.stringify({}),
     }),
 
-  listSubmissions: (params?: { kind?: string; status?: string }) => {
+  listSubmissions: (params?: { kind?: string; status?: string; source?: string }) => {
     const q = new URLSearchParams();
     if (params?.kind && params.kind !== 'all') q.set('kind', params.kind);
     if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.source && params.source !== 'all') q.set('source', params.source);
     const qs = q.toString();
     return adminFetch<{ items: AdminSubmission[] }>(
       `/api/admin/newsletter/submissions${qs ? `?${qs}` : ''}`,
     );
   },
+  createSavedLink: (payload: {
+    url?: string;
+    kind?: 'link' | 'project' | 'event' | 'idea';
+    title?: string;
+    description?: string;
+    whenLabel?: string;
+    locationLabel?: string;
+  }) =>
+    adminFetch<AdminSubmission>('/api/admin/newsletter/submissions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSubmission: (
+    id: string,
+    patch: {
+      status?: 'new' | 'reviewed' | 'featured' | 'archived';
+      title?: string;
+      description?: string;
+      whenLabel?: string;
+      locationLabel?: string;
+    },
+  ) =>
+    adminFetch<AdminSubmission>(`/api/admin/newsletter/submissions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
   promoteSubmission: (
     id: string,
-    payload: { target: 'linkCard' | 'event' | 'project'; issueId: string; createDraftEvent?: boolean },
+    payload: {
+      target: 'linkCard' | 'callout' | 'event' | 'project';
+      issueId: string;
+      createDraftEvent?: boolean;
+    },
   ) =>
     adminFetch<{
       ok: true;
@@ -449,16 +499,26 @@ export const adminApi = {
 
   getSyncHealth: () =>
     adminFetch<AdminSyncHealthResponse>('/api/admin/newsletter/subscribers/sync-health'),
-  retrySync: () =>
+  listSubscribers: (params?: { status?: string; q?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.status) q.set('status', params.status);
+    if (params?.q?.trim()) q.set('q', params.q.trim());
+    const qs = q.toString();
+    return adminFetch<AdminSubscribersResponse>(
+      `/api/admin/newsletter/subscribers${qs ? `?${qs}` : ''}`,
+    );
+  },
+  retrySync: (opts?: { force?: boolean; id?: string }) =>
     adminFetch<{
       processed: number;
       succeeded: number;
       rescheduled: number;
       failed: number;
       alerted: number;
+      waitingOnBackoff: number;
     }>('/api/admin/newsletter/subscribers/retry-sync', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(opts || {}),
     }),
 
   getSettings: () => adminFetch<AdminSettings>('/api/admin/newsletter/settings'),

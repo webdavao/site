@@ -120,7 +120,7 @@ function NewsletterArchivePage() {
         </section>
       </main>
 
-      <SiteFooter />
+      <SiteFooter site={site} />
     </>
   );
 }

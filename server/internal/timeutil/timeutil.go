@@ -75,3 +75,30 @@ func FormatPublishedDateLabel(raw string) string {
 	}
 	return t.UTC().Format("January 2, 2006")
 }
+
+// FormatEventWhenLabel formats an event starts_at timestamp for human display
+// in tzName (defaulting to Asia/Manila), appending "PHT" for Asia/Manila times.
+func FormatEventWhenLabel(startsAt, tzName string) string {
+	trimmed := strings.TrimSpace(startsAt)
+	if trimmed == "" {
+		return ""
+	}
+	tz := strings.TrimSpace(tzName)
+	if tz == "" {
+		tz = "Asia/Manila"
+	}
+	t, ok := ParseIssueTimestamp(trimmed, tz)
+	if !ok {
+		return trimmed
+	}
+	if len(trimmed) == 10 {
+		return t.Format("Mon, Jan 2, 2006")
+	}
+	if loc, err := time.LoadLocation(tz); err == nil {
+		t = t.In(loc)
+	}
+	if tz == "Asia/Manila" {
+		return t.Format("Mon, Jan 2, 2006 · 3:04 PM") + " PHT"
+	}
+	return t.Format("Mon, Jan 2, 2006 · 3:04 PM MST")
+}

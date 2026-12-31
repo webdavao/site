@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -24,6 +25,7 @@ import (
 	"github.com/webdavao/site/server/internal/openajang"
 	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
+	"github.com/webdavao/site/server/internal/timeutil"
 )
 
 const (
@@ -425,7 +427,25 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 			seg2 := strings.TrimSpace(re.Request.PathValue("seg2"))
 
 			if seg1 == "subscribers" && seg2 == "retry-sync" {
-				res, err := svc.RetryPendingSyncs(re.Request.Context(), re.App, 100)
+				var body struct {
+					Force bool   `json:"force"`
+					ID    string `json:"id"`
+				}
+				if re.Request.Body != nil && re.Request.ContentLength != 0 {
+					if err := re.BindBody(&body); err != nil && !errors.Is(err, io.EOF) {
+						return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
+					}
+				}
+				if strings.TrimSpace(body.ID) != "" {
+					res, err := svc.RetrySubscriberSync(re.Request.Context(), re.App, body.ID)
+					if err != nil {
+						return writeNewsletterError(re, err)
+					}
+					return re.JSON(http.StatusOK, res)
+				}
+				res, err := svc.RetryPendingSyncsWithOptions(re.Request.Context(), re.App, 100, newsletter.RetrySyncOptions{
+					Force: body.Force,
+				})
 				if err != nil {
 					return re.InternalServerError("failed to retry pending syncs", err)
 				}
@@ -949,10 +969,11 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 			return re.JSON(http.StatusOK, res)
 		})
 
-		// Submissions triage
+		// Submissions triage & editor-curated saved links
 		g.GET("/submissions", func(re *core.RequestEvent) error {
 			kindFilter := strings.TrimSpace(re.Request.URL.Query().Get("kind"))
 			statusFilter := strings.TrimSpace(re.Request.URL.Query().Get("status"))
+			sourceFilter := strings.TrimSpace(strings.ToLower(re.Request.URL.Query().Get("source")))
 
 			var clauses []string
 			params := dbx.Params{}
@@ -964,6 +985,16 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 				clauses = append(clauses, "status = {:status}")
 				params["status"] = statusFilter
 			}
+			switch sourceFilter {
+			case "", "all":
+			case "community":
+				clauses = append(clauses, "(source = 'community' || source = '')")
+			case "editor":
+				clauses = append(clauses, "source = 'editor'")
+			default:
+				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid source filter."})
+			}
+
 			filter := "id != ''"
 			if len(clauses) > 0 {
 				filter = strings.Join(clauses, " && ")
@@ -975,23 +1006,262 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 			}
 			items := make([]map[string]any, 0, len(records))
 			for _, r := range records {
-				items = append(items, map[string]any{
-					"id":             r.Id,
-					"kind":           r.GetString("kind"),
-					"title":          r.GetString("title"),
-					"url":            r.GetString("url"),
-					"locationLabel":  r.GetString("location_label"),
-					"whenLabel":      r.GetString("when_label"),
-					"description":    r.GetString("description"),
-					"submitterName":  r.GetString("submitter_name"),
-					"submitterEmail": r.GetString("submitter_email"),
-					"status":         r.GetString("status"),
-					"promotedRef":    r.GetString("promoted_ref"),
-					"createdAt":      r.GetDateTime("created").Time().UTC().Format(time.RFC3339),
-				})
+				items = append(items, submissionToJSON(r))
 			}
 			return re.JSON(http.StatusOK, map[string]any{
 				"items": items,
+			})
+		})
+
+		g.POST("/submissions", func(re *core.RequestEvent) error {
+			var body struct {
+				Kind          string `json:"kind"`
+				URL           string `json:"url"`
+				Title         string `json:"title"`
+				Description   string `json:"description"`
+				WhenLabel     string `json:"whenLabel"`
+				LocationLabel string `json:"locationLabel"`
+			}
+			if err := re.BindBody(&body); err != nil {
+				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
+			}
+
+			kind := strings.TrimSpace(strings.ToLower(body.Kind))
+			if kind == "" {
+				kind = "link"
+			}
+			if kind != "link" && kind != "project" && kind != "event" && kind != "idea" {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Kind must be link, project, event, or idea.",
+				})
+			}
+
+			rawURL := strings.TrimSpace(body.URL)
+			if kind != "idea" || rawURL != "" {
+				if err := newsletter.ValidateHTTPURL(rawURL); err != nil {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": "Enter a valid http:// or https:// URL.",
+					})
+				}
+			}
+
+			title := strings.TrimSpace(body.Title)
+			if title == "" && rawURL != "" {
+				if parsed, err := url.Parse(rawURL); err == nil && parsed.Host != "" {
+					host := strings.TrimPrefix(parsed.Host, "www.")
+					pathPart := strings.TrimSuffix(parsed.Path, "/")
+					if pathPart != "" && pathPart != "/" && len(host+pathPart) <= 90 {
+						title = host + pathPart
+					} else {
+						title = host
+					}
+				} else {
+					title = rawURL
+				}
+			}
+			if utf8.RuneCountInString(title) == 0 {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Provide a title or a URL.",
+				})
+			}
+			if utf8.RuneCountInString(title) > 160 {
+				runes := []rune(title)
+				title = string(runes[:160])
+			}
+
+			desc := strings.TrimSpace(body.Description)
+			if utf8.RuneCountInString(desc) > 2000 {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Note must be 2000 characters or fewer.",
+				})
+			}
+
+			when := strings.TrimSpace(body.WhenLabel)
+			if utf8.RuneCountInString(when) > 120 {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Date and time must be 120 characters or fewer.",
+				})
+			}
+
+			loc := strings.TrimSpace(body.LocationLabel)
+			if utf8.RuneCountInString(loc) > 120 {
+				return re.JSON(http.StatusBadRequest, map[string]string{
+					"error": "Location must be 120 characters or fewer.",
+				})
+			}
+
+			col, err := re.App.FindCollectionByNameOrId("submissions")
+			if err != nil {
+				return err
+			}
+			rec := core.NewRecord(col)
+			rec.Set("kind", kind)
+			rec.Set("source", "editor")
+			rec.Set("title", title)
+			rec.Set("url", rawURL)
+			rec.Set("description", desc)
+			rec.Set("when_label", when)
+			rec.Set("location_label", loc)
+			rec.Set("status", "new")
+			rec.Set("notified", false)
+
+			if err := re.App.Save(rec); err != nil {
+				return re.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+
+			return re.JSON(http.StatusCreated, submissionToJSON(rec))
+		})
+
+		g.PATCH("/submissions/{id}", func(re *core.RequestEvent) error {
+			sub, err := re.App.FindRecordById("submissions", strings.TrimSpace(re.Request.PathValue("id")))
+			if err != nil {
+				return re.JSON(http.StatusNotFound, map[string]string{"error": "Submission not found."})
+			}
+
+			var body struct {
+				Status        *string `json:"status"`
+				Title         *string `json:"title"`
+				Description   *string `json:"description"`
+				WhenLabel     *string `json:"whenLabel"`
+				LocationLabel *string `json:"locationLabel"`
+			}
+			if err := re.BindBody(&body); err != nil {
+				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
+			}
+
+			isEditor := strings.TrimSpace(sub.GetString("source")) == "editor"
+
+			if body.Status != nil {
+				st := strings.TrimSpace(*body.Status)
+				if st != "new" && st != "reviewed" && st != "featured" && st != "archived" {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": "Status must be new, reviewed, featured, or archived.",
+					})
+				}
+				sub.Set("status", st)
+			}
+			if body.Title != nil {
+				title := strings.TrimSpace(*body.Title)
+				minTitle := 3
+				if isEditor {
+					minTitle = 1
+				}
+				if n := utf8.RuneCountInString(title); n < minTitle || n > 160 {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": fmt.Sprintf("Title must be between %d and 160 characters.", minTitle),
+					})
+				}
+				sub.Set("title", title)
+			}
+			if body.Description != nil {
+				desc := strings.TrimSpace(*body.Description)
+				minDesc := 10
+				if isEditor {
+					minDesc = 0
+				}
+				if n := utf8.RuneCountInString(desc); n < minDesc || n > 2000 {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": fmt.Sprintf("Description must be between %d and 2000 characters.", minDesc),
+					})
+				}
+				sub.Set("description", desc)
+			}
+			if body.WhenLabel != nil {
+				when := strings.TrimSpace(*body.WhenLabel)
+				if utf8.RuneCountInString(when) > 120 {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": "Date and time must be 120 characters or fewer.",
+					})
+				}
+				sub.Set("when_label", when)
+			}
+			if body.LocationLabel != nil {
+				loc := strings.TrimSpace(*body.LocationLabel)
+				if utf8.RuneCountInString(loc) > 120 {
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": "Location must be 120 characters or fewer.",
+					})
+				}
+				sub.Set("location_label", loc)
+			}
+
+			if err := re.App.Save(sub); err != nil {
+				return re.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+
+			return re.JSON(http.StatusOK, submissionToJSON(sub))
+		})
+
+		g.GET("/subscribers", func(re *core.RequestEvent) error {
+			statusFilter := strings.TrimSpace(strings.ToLower(re.Request.URL.Query().Get("status")))
+			if statusFilter == "" {
+				statusFilter = "all"
+			}
+			searchQuery := strings.TrimSpace(strings.ToLower(re.Request.URL.Query().Get("q")))
+
+			records, err := re.App.FindRecordsByFilter("subscribers", "id != ''", "-updated,-created", 0, 0)
+			if err != nil {
+				return re.InternalServerError("failed to load subscribers", err)
+			}
+
+			counts := map[string]int{
+				"active":          0,
+				"pending_confirm": 0,
+				"pending_sync":    0,
+				"sync_failed":     0,
+				"unsubscribed":    0,
+				"total":           len(records),
+			}
+			matched := make([]map[string]any, 0)
+			totalMatched := 0
+
+			for _, r := range records {
+				st := r.GetString("status")
+				if _, ok := counts[st]; ok {
+					counts[st]++
+				}
+
+				switch statusFilter {
+				case "all":
+				case "attention":
+					if st != "pending_sync" && st != "sync_failed" {
+						continue
+					}
+				case "active", "pending_confirm", "pending_sync", "sync_failed", "unsubscribed":
+					if st != statusFilter {
+						continue
+					}
+				default:
+					return re.JSON(http.StatusBadRequest, map[string]string{
+						"error": "Invalid status filter.",
+					})
+				}
+
+				emailAddr := r.GetString("email")
+				if searchQuery != "" && !strings.Contains(strings.ToLower(emailAddr), searchQuery) {
+					continue
+				}
+
+				totalMatched++
+				if len(matched) < 200 {
+					matched = append(matched, map[string]any{
+						"id":            r.Id,
+						"email":         emailAddr,
+						"status":        st,
+						"source":        r.GetString("source"),
+						"syncAttempts":  r.GetInt("sync_attempts"),
+						"nextSyncAt":    r.GetString("next_sync_at"),
+						"lastSyncError": r.GetString("last_sync_error"),
+						"confirmedAt":   r.GetString("confirmed_at"),
+						"createdAt":     r.GetDateTime("created").Time().UTC().Format(time.RFC3339),
+					})
+				}
+			}
+
+			return re.JSON(http.StatusOK, map[string]any{
+				"items":  matched,
+				"total":  totalMatched,
+				"counts": counts,
 			})
 		})
 
@@ -1119,6 +1389,28 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 
 		return se.Next()
 	})
+}
+
+func submissionToJSON(r *core.Record) map[string]any {
+	source := strings.TrimSpace(r.GetString("source"))
+	if source == "" {
+		source = "community"
+	}
+	return map[string]any{
+		"id":             r.Id,
+		"kind":           r.GetString("kind"),
+		"source":         source,
+		"title":          r.GetString("title"),
+		"url":            r.GetString("url"),
+		"locationLabel":  r.GetString("location_label"),
+		"whenLabel":      r.GetString("when_label"),
+		"description":    r.GetString("description"),
+		"submitterName":  r.GetString("submitter_name"),
+		"submitterEmail": r.GetString("submitter_email"),
+		"status":         r.GetString("status"),
+		"promotedRef":    r.GetString("promoted_ref"),
+		"createdAt":      r.GetDateTime("created").Time().UTC().Format(time.RFC3339),
+	}
 }
 
 func safeOpenAjangError(err error) (int, string) {
@@ -1292,7 +1584,7 @@ func buildAdminIssuePayload(app core.App, rec *core.Record) (adminIssuePayload, 
 			ID:            er.Id,
 			Slug:          er.GetString("slug"),
 			Title:         er.GetString("title"),
-			WhenLabel:     er.GetString("starts_at"),
+			WhenLabel:     timeutil.FormatEventWhenLabel(er.GetString("starts_at"), er.GetString("time_zone")),
 			LocationLabel: loc,
 			Organizer:     er.GetString("organizer_name"),
 			Published:     er.GetBool("published"),
@@ -1393,7 +1685,7 @@ func fillEventFromRecord(ie *catalog.IssueEvent, linked *core.Record) {
 		}
 	}
 	if ie.WhenLabel == "" {
-		ie.WhenLabel = strings.TrimSpace(linked.GetString("starts_at"))
+		ie.WhenLabel = timeutil.FormatEventWhenLabel(linked.GetString("starts_at"), linked.GetString("time_zone"))
 	}
 }
 

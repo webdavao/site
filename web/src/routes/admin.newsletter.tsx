@@ -162,19 +162,30 @@ function AdminNewsletterPage() {
                     </StatusPill>
                   </td>
                   <td className="py-3 px-3">
-                    <StatusPill
-                      tone={
-                        issue.sendState === 'sent'
-                          ? 'good'
-                          : issue.sendState === 'needs_reconciliation'
-                            ? 'danger'
-                            : issue.sendState === 'scheduled'
-                              ? 'warn'
-                              : 'neutral'
-                      }
-                    >
-                      {issue.sendState.replace('_', ' ')}
-                    </StatusPill>
+                    <div className="grid gap-0.5 justify-items-start">
+                      <StatusPill
+                        tone={
+                          issue.sendState === 'sent'
+                            ? 'good'
+                            : issue.sendState === 'needs_reconciliation'
+                              ? 'danger'
+                              : issue.sendState === 'scheduled'
+                                ? 'warn'
+                                : 'neutral'
+                        }
+                      >
+                        {issue.sendState.replace('_', ' ')}
+                      </StatusPill>
+                      {issue.sendState === 'scheduled' && issue.scheduledFor ? (
+                        <span className="text-[0.74rem] text-[var(--ink-muted)] tabular-nums whitespace-nowrap">
+                          {formatShortTimestamp(issue.scheduledFor)}
+                        </span>
+                      ) : issue.sendState === 'sent' && issue.sentAt ? (
+                        <span className="text-[0.74rem] text-[var(--ink-muted)] tabular-nums whitespace-nowrap">
+                          {formatShortTimestamp(issue.sentAt)}
+                        </span>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-[var(--ink-muted)] tabular-nums whitespace-nowrap">
                     {issue.blocksCount} blk · {issue.eventsCount} ev · {issue.projectsCount} proj

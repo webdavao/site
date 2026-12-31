@@ -81,3 +81,24 @@ func TestFormatPublishedDateLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatEventWhenLabel(t *testing.T) {
+	cases := []struct {
+		startsAt string
+		tz       string
+		want     string
+	}{
+		{"2027-02-04T10:00:00Z", "", "Thu, Feb 4, 2027 · 6:00 PM PHT"},
+		{"2027-02-04T18:00:00+08:00", "Asia/Manila", "Thu, Feb 4, 2027 · 6:00 PM PHT"},
+		{"2027-02-04", "Asia/Manila", "Thu, Feb 4, 2027"},
+		{"2027-02-04 10:00:00.000Z", "Asia/Manila", "Thu, Feb 4, 2027 · 6:00 PM PHT"},
+		{"   ", "Asia/Manila", ""},
+		{"TBA", "Asia/Manila", "TBA"},
+	}
+
+	for _, tc := range cases {
+		if got := FormatEventWhenLabel(tc.startsAt, tc.tz); got != tc.want {
+			t.Errorf("FormatEventWhenLabel(%q, %q) = %q, want %q", tc.startsAt, tc.tz, got, tc.want)
+		}
+	}
+}

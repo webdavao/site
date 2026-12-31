@@ -15,6 +15,7 @@ import (
 	"github.com/webdavao/site/server/internal/media"
 	"github.com/webdavao/site/server/internal/openajang"
 	"github.com/webdavao/site/server/internal/siteconfig"
+	"github.com/webdavao/site/server/internal/timeutil"
 )
 
 type SiteInfo = siteconfig.SiteInfo
@@ -446,25 +447,7 @@ func PickNextEvent(events []EventDetail, now time.Time) *EventSummary {
 }
 
 func formatIssueWhenLabel(ev *core.Record) string {
-	startsAt := strings.TrimSpace(ev.GetString("starts_at"))
-	if startsAt == "" {
-		return ""
-	}
-	tzName := strings.TrimSpace(ev.GetString("time_zone"))
-	if tzName == "" {
-		tzName = "Asia/Manila"
-	}
-	t, ok := parseEventTimestamp(startsAt, tzName)
-	if !ok {
-		return startsAt
-	}
-	if len(startsAt) == 10 {
-		return t.Format("Mon, Jan 2, 2006")
-	}
-	if loc, err := time.LoadLocation(tzName); err == nil {
-		t = t.In(loc)
-	}
-	return t.Format("Mon, Jan 2, 2006 · 3:04 PM")
+	return timeutil.FormatEventWhenLabel(ev.GetString("starts_at"), ev.GetString("time_zone"))
 }
 
 func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {

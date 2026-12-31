@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 
@@ -89,6 +90,7 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	registerEmailMedia(app)
 	registerNewsletterEmail(app, nlService)
 	registerAdminNewsletter(app, nlService, &openajang.Resolver{AllowHTTP: true})
+	registerSubmissions(app, nlService)
 	mux := newTestHandler(t, app)
 
 	// 1. robots.txt disallows /admin (exact and subpaths).
@@ -300,5 +302,124 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	reconcileRec := doCookie(http.MethodPost, "/api/admin/newsletter/issues/"+created.ID+"/reconcile", `{}`, true)
 	if reconcileRec.Code != http.StatusOK || !strings.Contains(reconcileRec.Body.String(), `"cleared":true`) {
 		t.Fatalf("reconcile = %d: %s", reconcileRec.Code, reconcileRec.Body.String())
+	}
+
+	// 13. URL-less idea promotes cleanly as callout; linkCard rejects URL-less submission.
+	ideaRec := core.NewRecord(subCol)
+	ideaRec.Set("kind", "idea")
+	ideaRec.Set("title", "CSS Grid Workshop Idea")
+	ideaRec.Set("url", "")
+	ideaRec.Set("description", "A hands-on evening session covering subgrid and container queries.")
+	ideaRec.Set("submitter_name", "Alex")
+	ideaRec.Set("submitter_email", "alex@davao.example")
+	ideaRec.Set("status", "new")
+	if err := app.Save(ideaRec); err != nil {
+		t.Fatal(err)
+	}
+	badLinkPromo := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+ideaRec.Id+"/promote", `{"target":"linkCard","issueId":"`+created.ID+`"}`, true)
+	if badLinkPromo.Code != http.StatusBadRequest {
+		t.Fatalf("promote URL-less idea as linkCard = %d, want 400: %s", badLinkPromo.Code, badLinkPromo.Body.String())
+	}
+	calloutPromo := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+ideaRec.Id+"/promote", `{"target":"callout","issueId":"`+created.ID+`"}`, true)
+	if calloutPromo.Code != http.StatusOK || !strings.Contains(calloutPromo.Body.String(), `"target":"callout"`) {
+		t.Fatalf("promote URL-less idea as callout = %d: %s", calloutPromo.Code, calloutPromo.Body.String())
+	}
+
+	// 14. PATCH submission status and editable copy.
+	patchSub := doCookie(http.MethodPatch, "/api/admin/newsletter/submissions/"+ideaRec.Id, `{"status":"archived","title":"CSS Subgrid Workshop"}`, true)
+	if patchSub.Code != http.StatusOK || !strings.Contains(patchSub.Body.String(), `"status":"archived"`) || !strings.Contains(patchSub.Body.String(), `"title":"CSS Subgrid Workshop"`) {
+		t.Fatalf("patch submission = %d: %s", patchSub.Code, patchSub.Body.String())
+	}
+	badPatchSub := doCookie(http.MethodPatch, "/api/admin/newsletter/submissions/"+ideaRec.Id, `{"status":"bogus"}`, true)
+	if badPatchSub.Code != http.StatusBadRequest {
+		t.Fatalf("bad patch submission status = %d, want 400", badPatchSub.Code)
+	}
+
+	// 15. Subscriber list filter/search + waitingOnBackoff / force / single-id retry.
+	subTableCol, _ := app.FindCollectionByNameOrId("subscribers")
+	waitingSub := core.NewRecord(subTableCol)
+	waitingSub.Set("email", "waiting-sync@example.com")
+	waitingSub.Set("source", "web")
+	waitingSub.Set("status", "pending_sync")
+	waitingSub.Set("confirmed_at", time.Now().UTC().Format(time.RFC3339))
+	waitingSub.Set("sync_attempts", 1)
+	waitingSub.Set("next_sync_at", time.Now().UTC().Add(30*time.Minute).Format(time.RFC3339))
+	if err := app.Save(waitingSub); err != nil {
+		t.Fatal(err)
+	}
+
+	listAttn := doCookie(http.MethodGet, "/api/admin/newsletter/subscribers?status=attention&q=waiting-sync", "", false)
+	if listAttn.Code != http.StatusOK || !strings.Contains(listAttn.Body.String(), `"waiting-sync@example.com"`) || !strings.Contains(listAttn.Body.String(), `"total":1`) {
+		t.Fatalf("GET /subscribers?status=attention&q=waiting-sync = %d: %s", listAttn.Code, listAttn.Body.String())
+	}
+
+	retryNormal := doCookie(http.MethodPost, "/api/admin/newsletter/subscribers/retry-sync", `{"force":false}`, true)
+	if retryNormal.Code != http.StatusOK || !strings.Contains(retryNormal.Body.String(), `"waitingOnBackoff":1`) || !strings.Contains(retryNormal.Body.String(), `"processed":0`) {
+		t.Fatalf("retry-sync normal = %d: %s", retryNormal.Code, retryNormal.Body.String())
+	}
+
+	retrySingle := doCookie(http.MethodPost, "/api/admin/newsletter/subscribers/retry-sync", `{"id":"`+waitingSub.Id+`"}`, true)
+	if retrySingle.Code != http.StatusOK || !strings.Contains(retrySingle.Body.String(), `"succeeded":1`) {
+		t.Fatalf("retry-sync single id = %d: %s", retrySingle.Code, retrySingle.Body.String())
+	}
+
+	// 16. Available events format WhenLabel in Asia/Manila (no raw RFC3339).
+	reloadedIssue := doCookie(http.MethodGet, "/api/admin/newsletter/issues/"+created.ID, "", false)
+	if reloadedIssue.Code != http.StatusOK {
+		t.Fatalf("GET issue = %d: %s", reloadedIssue.Code, reloadedIssue.Body.String())
+	}
+	var reloaded adminIssuePayload
+	if err := json.Unmarshal(reloadedIssue.Body.Bytes(), &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.AvailableEvents) > 0 {
+		for _, ev := range reloaded.AvailableEvents {
+			if strings.Contains(ev.WhenLabel, "T") && strings.Contains(ev.WhenLabel, "Z") {
+				t.Errorf("availableEvent %q still has raw RFC3339 whenLabel %q", ev.Title, ev.WhenLabel)
+			}
+		}
+	}
+
+	// 17. Editor-curated saved link (no alert email, source=editor, fallback title, filterable, promotes to linkCard).
+	callsBeforeSaveLink := len(resendMock.Calls())
+	savedLinkRec := doCookie(http.MethodPost, "/api/admin/newsletter/submissions", `{"url":"https://www.css-tricks.example/grid-subgrid","kind":"link"}`, true)
+	if savedLinkRec.Code != http.StatusCreated {
+		t.Fatalf("POST /submissions editor link = %d: %s", savedLinkRec.Code, savedLinkRec.Body.String())
+	}
+	var savedLink struct {
+		ID     string `json:"id"`
+		Source string `json:"source"`
+		Kind   string `json:"kind"`
+		Title  string `json:"title"`
+	}
+	if err := json.Unmarshal(savedLinkRec.Body.Bytes(), &savedLink); err != nil {
+		t.Fatal(err)
+	}
+	if savedLink.Source != "editor" || savedLink.Kind != "link" || savedLink.Title != "css-tricks.example/grid-subgrid" {
+		t.Fatalf("unexpected saved link: %+v", savedLink)
+	}
+	if len(resendMock.Calls()) != callsBeforeSaveLink {
+		t.Fatalf("editor-curated saved link must NOT send alert email, got %d new Resend calls", len(resendMock.Calls())-callsBeforeSaveLink)
+	}
+	editorList := doCookie(http.MethodGet, "/api/admin/newsletter/submissions?source=editor", "", false)
+	if editorList.Code != http.StatusOK || !strings.Contains(editorList.Body.String(), savedLink.ID) {
+		t.Fatalf("GET /submissions?source=editor = %d: %s", editorList.Code, editorList.Body.String())
+	}
+	commList := doCookie(http.MethodGet, "/api/admin/newsletter/submissions?source=community", "", false)
+	if commList.Code != http.StatusOK || strings.Contains(commList.Body.String(), savedLink.ID) {
+		t.Fatalf("GET /submissions?source=community leaked editor link: %s", commList.Body.String())
+	}
+	promoLink := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+savedLink.ID+"/promote", `{"target":"linkCard","issueId":"`+created.ID+`"}`, true)
+	if promoLink.Code != http.StatusOK || !strings.Contains(promoLink.Body.String(), `"target":"linkCard"`) {
+		t.Fatalf("promote editor link = %d: %s", promoLink.Code, promoLink.Body.String())
+	}
+
+	// 18. Public POST /api/submit rejects kind=link.
+	pubLinkReq := httptest.NewRequest(http.MethodPost, "/api/submit", strings.NewReader(`{"kind":"link","title":"Nope","url":"https://nope.example","description":"Should be rejected publicly."}`))
+	pubLinkReq.Header.Set("Content-Type", "application/json")
+	pubLinkRec := httptest.NewRecorder()
+	mux.ServeHTTP(pubLinkRec, pubLinkReq)
+	if pubLinkRec.Code != http.StatusBadRequest {
+		t.Fatalf("public POST /api/submit kind=link = %d, want 400: %s", pubLinkRec.Code, pubLinkRec.Body.String())
 	}
 }

@@ -16,7 +16,7 @@ export const Route = createFileRoute('/admin/')({
 });
 
 function AdminOverviewPage() {
-  const { issues, issuesLoading, issuesError, setSyncBadge } = useAdminWorkspace();
+  const { auth, issues, issuesLoading, issuesError, setSyncBadge } = useAdminWorkspace();
   const [newSubmissionsCount, setNewSubmissionsCount] = useState<number | null>(null);
   const [submissionsError, setSubmissionsError] = useState<string | null>(null);
   const [syncCounts, setSyncCounts] = useState<AdminSyncHealthResponse['counts'] | null>(null);
@@ -89,6 +89,22 @@ function AdminOverviewPage() {
         </p>
       </div>
 
+      {!auth.resendConfigured || !auth.audienceConfigured ? (
+        <div
+          role="status"
+          className="rounded-[0.65rem] border border-[var(--gold-warm)] bg-[var(--surface)] px-4 py-2.5 text-[0.86rem] text-[var(--ink)]"
+        >
+          Email delivery is not fully configured:{' '}
+          {[
+            !auth.resendConfigured ? 'RESEND_API_KEY' : null,
+            !auth.audienceConfigured ? 'RESEND_AUDIENCE_ID' : null,
+          ]
+            .filter(Boolean)
+            .join(' and ')}{' '}
+          missing. Broadcast sending and audience sync retries are unavailable until set.
+        </div>
+      ) : null}
+
       {issuesError ? (
         <div
           role="alert"
@@ -132,10 +148,10 @@ function AdminOverviewPage() {
           </div>
         </article>
 
-        {/* Submissions */}
+        {/* Inbox */}
         <article className="rounded-[0.85rem] border border-[var(--border)] bg-[var(--surface)] p-5 flex flex-col justify-between gap-4 min-w-0">
           <div className="grid gap-2">
-            <h2 className="m-0 text-[1.05rem] font-bold">Submissions</h2>
+            <h2 className="m-0 text-[1.05rem] font-bold">Inbox</h2>
             <p className="m-0 text-[1.9rem] font-bold tabular-nums leading-none text-[var(--ink)]">
               {submissionsError ? '—' : (newSubmissionsCount ?? '—')}
             </p>
@@ -153,7 +169,7 @@ function AdminOverviewPage() {
           </div>
           <div className="pt-3 border-t border-[var(--border)] text-[0.86rem] font-semibold">
             <Link to="/admin/submissions" className="inline-flex items-center gap-1">
-              <span>Review submissions</span>
+              <span>Open inbox</span>
               <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>
@@ -288,7 +304,7 @@ function AdminOverviewPage() {
           Newsletter issues
         </Link>
         <Link to="/admin/submissions" className="font-semibold">
-          Submissions
+          Inbox
         </Link>
         <Link to="/admin/subscribers" className="font-semibold">
           Subscribers
