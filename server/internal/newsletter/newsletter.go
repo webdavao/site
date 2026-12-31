@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -328,10 +329,25 @@ func hashConfirmToken(raw string) string {
 }
 
 func truncateString(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		if maxBytes <= 0 {
+			return ""
+		}
 		return s
 	}
-	return s[:maxBytes]
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func truncateRunesWithEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 3 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
 }
 
 // Renderer exposes the configured email renderer for startup validation and shutdown.
@@ -494,6 +510,13 @@ func (s *Service) ConfirmSubscription(ctx context.Context, app core.App, clientI
 			return findErr
 		}
 
+		if subtle.ConstantTimeCompare([]byte(rec.GetString("confirm_token_hash")), []byte(tokenHash)) != 1 {
+			return &Error{
+				Status:  http.StatusBadRequest,
+				Message: InvalidConfirmTokenMessage,
+			}
+		}
+
 		expiresRaw := rec.GetString("confirm_expires_at")
 		expiresAt, ok := timeutil.ParseIssueTimestamp(expiresRaw, "UTC")
 		if !ok || !now.Before(expiresAt) {
@@ -507,12 +530,15 @@ func (s *Service) ConfirmSubscription(ctx context.Context, app core.App, clientI
 		wasUnconfirmed = rec.GetString("confirmed_at") == "" || prevStatus == "pending_confirm" || prevStatus == "unsubscribed"
 		addr = rec.GetString("email")
 
-		// Consume token atomically before any external HTTP call.
+		// Consume token atomically before any external HTTP call and reset any prior sync failure state.
 		rec.Set("confirm_token_hash", "")
 		rec.Set("confirm_expires_at", "")
 		rec.Set("confirmed_at", nowRFC)
 		rec.Set("status", "pending_sync")
 		rec.Set("next_sync_at", nowRFC)
+		rec.Set("sync_attempts", 0)
+		rec.Set("last_sync_error", "")
+		rec.Set("sync_alerted_at", "")
 		if saveErr := txApp.Save(rec); saveErr != nil {
 			return saveErr
 		}
@@ -1183,6 +1209,7 @@ func (s *Service) BroadcastIssueWithOptions(ctx context.Context, app core.App, s
 
 	client := s.newSender(cfg.ResendAPIKey)
 	broadcastName := fmt.Sprintf("webdavao-issue-%s", issue.Slug)
+	contentHash := sha256.Sum256([]byte(rendered.Subject + "\x00" + scheduledAt + "\x00" + rendered.HTML))
 	broadcastID, err := client.CreateBroadcast(ctx, mail.BroadcastRequest{
 		AudienceID:     cfg.ResendAudienceID,
 		From:           cfg.ResendFrom,
@@ -1192,7 +1219,7 @@ func (s *Service) BroadcastIssueWithOptions(ctx context.Context, app core.App, s
 		Text:           rendered.Text,
 		Name:           broadcastName,
 		ScheduledAt:    scheduledAt,
-		IdempotencyKey: fmt.Sprintf("broadcast-create-%s", issue.Slug),
+		IdempotencyKey: fmt.Sprintf("broadcast-create-%s-%x", issue.Slug, contentHash[:6]),
 	})
 	if err != nil {
 		return BroadcastResult{}, &Error{
@@ -1477,6 +1504,12 @@ func (s *Service) PromoteSubmission(
 				Message: "Submission not found.",
 			}
 		}
+		if existingRef := strings.TrimSpace(sub.GetString("promoted_ref")); existingRef != "" {
+			return &Error{
+				Status:  http.StatusConflict,
+				Message: fmt.Sprintf("This submission was already promoted (%s).", existingRef),
+			}
+		}
 
 		issueRec, err := txApp.FindRecordById("newsletter_issues", strings.TrimSpace(issueID))
 		if err != nil {
@@ -1528,10 +1561,7 @@ func (s *Service) PromoteSubmission(
 					break
 				}
 			}
-			note := subDesc
-			if len(note) > 220 {
-				note = strings.TrimSpace(note[:217]) + "..."
-			}
+			note := truncateRunesWithEllipsis(subDesc, 220)
 			doc.Blocks = append(doc.Blocks, issuedoc.Block{
 				ID:    blockID,
 				Type:  "linkCard",
