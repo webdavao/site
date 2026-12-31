@@ -64,6 +64,7 @@ func registerRoutes(app core.App, publicDir string, nlService *newsletter.Servic
 	registerSiteAPI(app)
 	registerSEO(app)
 	registerOpenAjang(app)
+	registerEmailMedia(app)
 	if nlService != nil {
 		registerEmailValidation(app, nlService.Renderer())
 		registerNewsletterEmail(app, nlService)

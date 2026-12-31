@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
-	"path"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
+	"github.com/webdavao/site/server/internal/issuedoc"
+	"github.com/webdavao/site/server/internal/media"
 	"github.com/webdavao/site/server/internal/openajang"
 	"github.com/webdavao/site/server/internal/siteconfig"
 )
@@ -91,17 +92,21 @@ type IssuePick struct {
 }
 
 type IssueEvent struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	URL            string `json:"url"`
-	WhenLabel      string `json:"whenLabel"`
-	LocationLabel  string `json:"locationLabel"`
-	Scope          string `json:"scope"`
-	Organizer      string `json:"organizer"`
-	Note           string `json:"note"`
-	LocalEventSlug string `json:"localEventSlug"`
-	PosterURL      string `json:"posterUrl,omitempty"`
-	Sort           int    `json:"sort"`
+	ID                     string `json:"id"`
+	Title                  string `json:"title"`
+	URL                    string `json:"url"`
+	WhenLabel              string `json:"whenLabel"`
+	LocationLabel          string `json:"locationLabel"`
+	Scope                  string `json:"scope"`
+	Organizer              string `json:"organizer"`
+	Note                   string `json:"note"`
+	LocalEventSlug         string `json:"localEventSlug"`
+	PosterURL              string `json:"posterUrl,omitempty"`
+	OpenAjangURL           string `json:"openajangUrl,omitempty"`
+	IcsURL                 string `json:"icsUrl,omitempty"`
+	LocalEventOpenAjangURL string `json:"localEventOpenAjangUrl,omitempty"`
+	LocalEventIcsURL       string `json:"localEventIcsUrl,omitempty"`
+	Sort                   int    `json:"sort"`
 }
 
 type FeaturedProject struct {
@@ -119,6 +124,11 @@ type FeaturedProject struct {
 type IssueDetail struct {
 	IssueSummary
 	Intro            string            `json:"intro"`
+	Document         issuedoc.Document `json:"document"`
+	MediaURLs        map[string]string `json:"mediaUrls,omitempty"`
+	EmailSubject     string            `json:"emailSubject,omitempty"`
+	ScheduledFor     string            `json:"scheduledFor,omitempty"`
+	SendState        string            `json:"sendState,omitempty"`
 	Picks            []IssuePick       `json:"picks"`
 	Events           []IssueEvent      `json:"events"`
 	FeaturedProjects []FeaturedProject `json:"featuredProjects"`
@@ -494,7 +504,6 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 		return nil, err
 	}
 	issueEvents := make([]IssueEvent, 0, len(eventRecords))
-	hasPoster := false
 	for _, r := range eventRecords {
 		ie := IssueEvent{
 			ID:            r.Id,
@@ -505,6 +514,8 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 			Scope:         r.GetString("scope"),
 			Organizer:     strings.TrimSpace(r.GetString("organizer")),
 			Note:          r.GetString("note"),
+			OpenAjangURL:  strings.TrimSpace(r.GetString("openajang_url")),
+			IcsURL:        strings.TrimSpace(r.GetString("ics_url")),
 			Sort:          r.GetInt("sort"),
 		}
 		if linkedID := strings.TrimSpace(r.GetString("event")); linkedID != "" {
@@ -512,15 +523,17 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 				linkedSlug := strings.TrimSpace(linked.GetString("slug"))
 				if linked.GetBool("published") && linkedSlug != "" {
 					ie.LocalEventSlug = linkedSlug
-					if !hasPoster {
-						switch strings.ToLower(path.Ext(linked.GetString("cover_image"))) {
-						case ".png", ".jpg", ".jpeg", ".gif":
-							ie.PosterURL = RecordFileURL("events", linked, "cover_image")
-							hasPoster = ie.PosterURL != ""
-						}
+					eventPagePath := "/events/" + url.PathEscape(linkedSlug) + "/"
+					ie.LocalEventOpenAjangURL = eventPagePath + "event.openajang.json"
+					if openajang.SupportsICSTimes(linked.GetString("status"), linked.GetString("starts_at"), linked.GetString("ends_at")) {
+						ie.LocalEventIcsURL = eventPagePath + "event.ics"
+					}
+					coverImage := linked.GetString("cover_image")
+					if media.IsEmailSafeExt(coverImage) || media.IsWebP(coverImage) {
+						ie.PosterURL = RecordFileURL("events", linked, "cover_image")
 					}
 					if ie.URL == "" {
-						ie.URL = "/events/" + url.PathEscape(linkedSlug) + "/"
+						ie.URL = eventPagePath
 					}
 				}
 				if ie.Title == "" {
@@ -574,6 +587,37 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 		})
 	}
 
+	legacyPicks := make([]issuedoc.LegacyPick, 0, len(picks))
+	for _, p := range picks {
+		legacyPicks = append(legacyPicks, issuedoc.LegacyPick{
+			ID:      p.ID,
+			Kind:    p.Kind,
+			Title:   p.Title,
+			URL:     p.URL,
+			Note:    p.Note,
+			Content: p.Content,
+		})
+	}
+	doc := issuedoc.NormalizeIssue(issue.Get("blocks"), issue.GetString("intro"), legacyPicks)
+
+	mediaFiles := issue.GetStringSlice("media")
+	var mediaURLs map[string]string
+	if len(mediaFiles) > 0 {
+		mediaURLs = make(map[string]string, len(mediaFiles))
+		for _, filename := range mediaFiles {
+			trimmed := strings.TrimSpace(filename)
+			if trimmed == "" {
+				continue
+			}
+			mediaURLs[trimmed] = fmt.Sprintf("/api/files/newsletter_issues/%s/%s", issue.Id, url.PathEscape(trimmed))
+		}
+	}
+
+	sendState := strings.TrimSpace(issue.GetString("send_state"))
+	if sendState == "" {
+		sendState = "unsent"
+	}
+
 	return &IssueDetail{
 		IssueSummary: IssueSummary{
 			Slug:          issue.GetString("slug"),
@@ -587,6 +631,11 @@ func buildIssueDetail(app core.App, issue *core.Record) (*IssueDetail, error) {
 			ProjectsCount: len(projects),
 		},
 		Intro:            issue.GetString("intro"),
+		Document:         doc,
+		MediaURLs:        mediaURLs,
+		EmailSubject:     strings.TrimSpace(issue.GetString("email_subject")),
+		ScheduledFor:     strings.TrimSpace(issue.GetString("scheduled_for")),
+		SendState:        sendState,
 		Picks:            picks,
 		Events:           issueEvents,
 		FeaturedProjects: projects,

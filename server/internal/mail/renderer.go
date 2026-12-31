@@ -12,6 +12,8 @@ import (
 	"github.com/nedpals/pbssr/runtime"
 
 	"github.com/webdavao/site/server/internal/catalog"
+	"github.com/webdavao/site/server/internal/issuedoc"
+	"github.com/webdavao/site/server/internal/media"
 	"github.com/webdavao/site/server/internal/siteconfig"
 	"github.com/webdavao/site/server/internal/timeutil"
 )
@@ -27,14 +29,19 @@ type EmailPick struct {
 
 // EmailEvent represents an event listing in a newsletter issue email.
 type EmailEvent struct {
-	Title         string `json:"title"`
-	URL           string `json:"url"`
-	WhenLabel     string `json:"whenLabel"`
-	LocationLabel string `json:"locationLabel"`
-	Scope         string `json:"scope"`
-	Organizer     string `json:"organizer"`
-	Note          string `json:"note"`
-	PosterURL     string `json:"posterUrl,omitempty"`
+	Title                  string `json:"title"`
+	URL                    string `json:"url"`
+	WhenLabel              string `json:"whenLabel"`
+	LocationLabel          string `json:"locationLabel"`
+	Scope                  string `json:"scope"`
+	Organizer              string `json:"organizer"`
+	Note                   string `json:"note"`
+	LocalEventSlug         string `json:"localEventSlug,omitempty"`
+	PosterURL              string `json:"posterUrl,omitempty"`
+	OpenAjangURL           string `json:"openajangUrl,omitempty"`
+	IcsURL                 string `json:"icsUrl,omitempty"`
+	LocalEventOpenAjangURL string `json:"localEventOpenAjangUrl,omitempty"`
+	LocalEventIcsURL       string `json:"localEventIcsUrl,omitempty"`
 }
 
 // EmailProject represents a featured local project in a newsletter issue email.
@@ -48,22 +55,27 @@ type EmailProject struct {
 
 // NewsletterIssueEmailProps matches the "issue" template contract in web/src/entry-email.tsx.
 type NewsletterIssueEmailProps struct {
-	SiteName           string         `json:"siteName"`
-	Origin             string         `json:"origin"`
-	ContactEmail       string         `json:"contactEmail"`
-	SenderLocation     string         `json:"senderLocation,omitempty"`
-	IssueNumber        int            `json:"issueNumber"`
-	Slug               string         `json:"slug"`
-	Title              string         `json:"title"`
-	Summary            string         `json:"summary"`
-	Intro              string         `json:"intro"`
-	PublishedDateLabel string         `json:"publishedDateLabel"`
-	WebURL             string         `json:"webUrl"`
-	UnsubscribeURL     string         `json:"unsubscribeUrl"`
-	IsSample           bool           `json:"isSample"`
-	Picks              []EmailPick    `json:"picks"`
-	Events             []EmailEvent   `json:"events"`
-	FeaturedProjects   []EmailProject `json:"featuredProjects"`
+	SiteName           string             `json:"siteName"`
+	Origin             string             `json:"origin"`
+	ContactEmail       string             `json:"contactEmail"`
+	SenderLocation     string             `json:"senderLocation,omitempty"`
+	IssueNumber        int                `json:"issueNumber"`
+	Slug               string             `json:"slug"`
+	Title              string             `json:"title"`
+	Summary            string             `json:"summary"`
+	Intro              string             `json:"intro"`
+	Document           *issuedoc.Document `json:"document,omitempty"`
+	MediaURLs          map[string]string  `json:"mediaUrls,omitempty"`
+	EmailSubject       string             `json:"emailSubject,omitempty"`
+	ScheduledFor       string             `json:"scheduledFor,omitempty"`
+	SendState          string             `json:"sendState,omitempty"`
+	PublishedDateLabel string             `json:"publishedDateLabel"`
+	WebURL             string             `json:"webUrl"`
+	UnsubscribeURL     string             `json:"unsubscribeUrl"`
+	IsSample           bool               `json:"isSample"`
+	Picks              []EmailPick        `json:"picks"`
+	Events             []EmailEvent       `json:"events"`
+	FeaturedProjects   []EmailProject     `json:"featuredProjects"`
 }
 
 // WelcomeLatestIssue identifies the latest non-sample published issue linked from a welcome email.
@@ -182,7 +194,11 @@ func (r *PBSSRRenderer) RenderIssue(ctx context.Context, props NewsletterIssueEm
 	if err != nil {
 		return email.Message{}, err
 	}
-	msg.Subject = strings.TrimSpace(msg.Subject)
+	if override := strings.TrimSpace(props.EmailSubject); override != "" {
+		msg.Subject = override
+	} else {
+		msg.Subject = strings.TrimSpace(msg.Subject)
+	}
 	if msg.Subject == "" {
 		if props.IssueNumber > 0 {
 			msg.Subject = fmt.Sprintf("%s #%d: %s", siteconfig.NewsletterName, props.IssueNumber, props.Title)
@@ -255,6 +271,29 @@ func (r *PBSSRRenderer) Shutdown(ctx context.Context) error {
 	return r.inner.Shutdown(ctx)
 }
 
+// EmailSafeMediaURL absolutizes a PocketBase file URL and routes .webp images from
+// allowlisted collections through /api/media/email so email clients receive PNG bytes.
+func EmailSafeMediaURL(origin, rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "/api/files/") {
+		rest := strings.TrimPrefix(trimmed, "/api/files/")
+		parts := strings.SplitN(rest, "/", 3)
+		if len(parts) == 3 && (parts[0] == "events" || parts[0] == "newsletter_issues") {
+			filename := parts[2]
+			if idx := strings.IndexAny(filename, "?#"); idx >= 0 {
+				filename = filename[:idx]
+			}
+			if media.IsWebP(filename) {
+				return siteconfig.AbsoluteURL(origin, "/api/media/email/"+rest)
+			}
+		}
+	}
+	return siteconfig.AbsoluteURL(origin, trimmed)
+}
+
 // IssueToEmailProps converts a catalog.IssueDetail into React Email template props.
 func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubscribeURL string) NewsletterIssueEmailProps {
 	picks := make([]EmailPick, 0, len(issue.Picks))
@@ -274,19 +313,29 @@ func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubs
 		if evURL != "" {
 			evURL = siteconfig.AbsoluteURL(cfg.Origin, evURL)
 		}
-		posterURL := ev.PosterURL
-		if posterURL != "" {
-			posterURL = siteconfig.AbsoluteURL(cfg.Origin, posterURL)
+		posterURL := EmailSafeMediaURL(cfg.Origin, ev.PosterURL)
+		localOpenAjang := strings.TrimSpace(ev.LocalEventOpenAjangURL)
+		if localOpenAjang != "" {
+			localOpenAjang = siteconfig.AbsoluteURL(cfg.Origin, localOpenAjang)
+		}
+		localIcs := strings.TrimSpace(ev.LocalEventIcsURL)
+		if localIcs != "" {
+			localIcs = siteconfig.AbsoluteURL(cfg.Origin, localIcs)
 		}
 		events = append(events, EmailEvent{
-			Title:         ev.Title,
-			URL:           evURL,
-			WhenLabel:     ev.WhenLabel,
-			LocationLabel: ev.LocationLabel,
-			Scope:         ev.Scope,
-			Organizer:     ev.Organizer,
-			Note:          ev.Note,
-			PosterURL:     posterURL,
+			Title:                  ev.Title,
+			URL:                    evURL,
+			WhenLabel:              ev.WhenLabel,
+			LocationLabel:          ev.LocationLabel,
+			Scope:                  ev.Scope,
+			Organizer:              ev.Organizer,
+			Note:                   ev.Note,
+			LocalEventSlug:         ev.LocalEventSlug,
+			PosterURL:              posterURL,
+			OpenAjangURL:           ev.OpenAjangURL,
+			IcsURL:                 ev.IcsURL,
+			LocalEventOpenAjangURL: localOpenAjang,
+			LocalEventIcsURL:       localIcs,
 		})
 	}
 
@@ -301,6 +350,30 @@ func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubs
 		})
 	}
 
+	var mediaURLs map[string]string
+	if len(issue.MediaURLs) > 0 {
+		mediaURLs = make(map[string]string, len(issue.MediaURLs))
+		for filename, u := range issue.MediaURLs {
+			mediaURLs[filename] = EmailSafeMediaURL(cfg.Origin, u)
+		}
+	}
+
+	docCopy := issue.Document
+	if docCopy.Version == 0 {
+		legacyPicks := make([]issuedoc.LegacyPick, 0, len(issue.Picks))
+		for _, p := range issue.Picks {
+			legacyPicks = append(legacyPicks, issuedoc.LegacyPick{
+				ID:      p.ID,
+				Kind:    p.Kind,
+				Title:   p.Title,
+				URL:     p.URL,
+				Note:    p.Note,
+				Content: p.Content,
+			})
+		}
+		docCopy = issuedoc.NormalizeIssue(nil, issue.Intro, legacyPicks)
+	}
+
 	return NewsletterIssueEmailProps{
 		SiteName:           siteconfig.NewsletterName,
 		Origin:             cfg.Origin,
@@ -311,6 +384,11 @@ func IssueToEmailProps(cfg siteconfig.Config, issue *catalog.IssueDetail, unsubs
 		Title:              issue.Title,
 		Summary:            issue.Summary,
 		Intro:              issue.Intro,
+		Document:           &docCopy,
+		MediaURLs:          mediaURLs,
+		EmailSubject:       strings.TrimSpace(issue.EmailSubject),
+		ScheduledFor:       strings.TrimSpace(issue.ScheduledFor),
+		SendState:          strings.TrimSpace(issue.SendState),
 		PublishedDateLabel: timeutil.FormatPublishedDateLabel(issue.PublishedAt),
 		WebURL:             siteconfig.AbsoluteURL(cfg.Origin, "/newsletter/"+url.PathEscape(issue.Slug)),
 		UnsubscribeURL:     unsubscribeURL,

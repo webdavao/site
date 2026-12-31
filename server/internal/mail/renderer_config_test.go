@@ -7,6 +7,8 @@ import (
 
 	"github.com/nedpals/pbssr/email"
 	"github.com/nedpals/pbssr/runtime"
+	"github.com/webdavao/site/server/internal/catalog"
+	"github.com/webdavao/site/server/internal/siteconfig"
 )
 
 func TestEmailRendererConfigLimitsAreNotSilentlyReplaced(t *testing.T) {
@@ -121,5 +123,66 @@ func TestEmailFallbackSubjectWording(t *testing.T) {
 	}
 	if alert.Subject != "[webDavao] New event submission: CSS Meetup" {
 		t.Fatalf("submission alert fallback subject = %q", alert.Subject)
+	}
+
+	overridden, err := renderer.RenderIssue(ctx, NewsletterIssueEmailProps{
+		IssueNumber:  7,
+		Title:        "Davao Build Night",
+		EmailSubject: "Custom Subject Line",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overridden.Subject != "Custom Subject Line" {
+		t.Fatalf("overridden subject = %q, want Custom Subject Line", overridden.Subject)
+	}
+}
+
+func TestEmailSafeMediaURLAndIssueProps(t *testing.T) {
+	gotWebP := EmailSafeMediaURL("https://webdavao.org", "/api/files/events/abc123/poster.webp")
+	if gotWebP != "https://webdavao.org/api/media/email/events/abc123/poster.webp" {
+		t.Fatalf("webp url = %q", gotWebP)
+	}
+	gotIssueWebP := EmailSafeMediaURL("https://webdavao.org", "/api/files/newsletter_issues/iss1/shot.WEBP")
+	if gotIssueWebP != "https://webdavao.org/api/media/email/newsletter_issues/iss1/shot.WEBP" {
+		t.Fatalf("issue webp url = %q", gotIssueWebP)
+	}
+	gotPNG := EmailSafeMediaURL("https://webdavao.org", "/api/files/events/abc123/poster.png")
+	if gotPNG != "https://webdavao.org/api/files/events/abc123/poster.png" {
+		t.Fatalf("png url = %q", gotPNG)
+	}
+	gotOtherCol := EmailSafeMediaURL("https://webdavao.org", "/api/files/other/abc123/pic.webp")
+	if gotOtherCol != "https://webdavao.org/api/files/other/abc123/pic.webp" {
+		t.Fatalf("non-allowlisted col should not rewrite: %q", gotOtherCol)
+	}
+
+	cfg := siteconfig.Config{Origin: "https://webdavao.org", ContactEmail: "hello@webdavao.org", SenderLocation: "Davao City"}
+	props := IssueToEmailProps(cfg, &catalog.IssueDetail{
+		IssueSummary: catalog.IssueSummary{Slug: "issue-5", IssueNumber: 5, Title: "Five"},
+		Intro:        "Hello readers.",
+		EmailSubject: "Issue Five Override",
+		MediaURLs:    map[string]string{"shot.webp": "/api/files/newsletter_issues/iss1/shot.webp"},
+		Events: []catalog.IssueEvent{
+			{Title: "One", URL: "/events/one/", PosterURL: "/api/files/events/e1/p.webp", LocalEventIcsURL: "/events/one/event.ics"},
+			{Title: "Two", URL: "https://partner.example/two", PosterURL: "/api/files/events/e2/p.png", OpenAjangURL: "https://partner.example/two.json"},
+		},
+	}, "{{{RESEND_UNSUBSCRIBE_URL}}}")
+
+	if props.EmailSubject != "Issue Five Override" {
+		t.Fatalf("EmailSubject = %q", props.EmailSubject)
+	}
+	if props.Document == nil || props.Document.Version != 1 || len(props.Document.Blocks) != 1 {
+		t.Fatalf("expected normalized fallback document, got %+v", props.Document)
+	}
+	if props.MediaURLs["shot.webp"] != "https://webdavao.org/api/media/email/newsletter_issues/iss1/shot.webp" {
+		t.Fatalf("MediaURLs = %+v", props.MediaURLs)
+	}
+	if props.Events[0].PosterURL != "https://webdavao.org/api/media/email/events/e1/p.webp" ||
+		props.Events[0].LocalEventIcsURL != "https://webdavao.org/events/one/event.ics" {
+		t.Fatalf("unexpected event[0]: %+v", props.Events[0])
+	}
+	if props.Events[1].PosterURL != "https://webdavao.org/api/files/events/e2/p.png" ||
+		props.Events[1].OpenAjangURL != "https://partner.example/two.json" {
+		t.Fatalf("unexpected event[1]: %+v", props.Events[1])
 	}
 }
