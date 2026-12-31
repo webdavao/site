@@ -207,8 +207,23 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	if promoRec.Code != http.StatusOK || !strings.Contains(promoRec.Body.String(), `"promotedRef":"issue:issue-02"`) {
 		t.Fatalf("promote submission = %d: %s", promoRec.Code, promoRec.Body.String())
 	}
+	// Double-promoting the same submission returns 409 Conflict.
+	dupPromo := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+subRec.Id+"/promote", `{"target":"linkCard","issueId":"`+created.ID+`"}`, true)
+	if dupPromo.Code != http.StatusConflict {
+		t.Fatalf("double promote submission = %d, want 409: %s", dupPromo.Code, dupPromo.Body.String())
+	}
 
-	// 10. Settings update persists and updates live values.
+	// 10. Settings update rejects dotless reply-to email and persists valid updates.
+	badSettings := doCookie(http.MethodPatch, "/api/admin/newsletter/settings", `{
+		"cadenceAdjective": "biweekly",
+		"scheduleSentence": "We send one email every two weeks.",
+		"senderLocation": "Davao City, Philippines",
+		"replyToEmail": "team@localhost",
+		"noticeVersion": "2027-01"
+	}`, true)
+	if badSettings.Code != http.StatusBadRequest {
+		t.Fatalf("bad replyToEmail settings = %d, want 400: %s", badSettings.Code, badSettings.Body.String())
+	}
 	settingsRec := doCookie(http.MethodPatch, "/api/admin/newsletter/settings", `{
 		"cadenceAdjective": "biweekly",
 		"scheduleSentence": "We send one email every two weeks.",

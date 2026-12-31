@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	stdmail "net/mail"
 	"net/url"
 	"path"
 	"regexp"
@@ -292,8 +291,8 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, importer *op
 				Summary     string `json:"summary"`
 				IsSample    bool   `json:"isSample"`
 			}
-			if re.Request.ContentLength > 0 {
-				if err := re.BindBody(&body); err != nil {
+			if re.Request.Body != nil && re.Request.ContentLength != 0 {
+				if err := re.BindBody(&body); err != nil && !errors.Is(err, io.EOF) {
 					return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
 				}
 			}
@@ -700,29 +699,47 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, importer *op
 				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid filename."})
 			}
 
-			mediaFiles := rec.GetStringSlice("media")
-			if !slices.Contains(mediaFiles, filename) {
-				return re.JSON(http.StatusNotFound, map[string]string{"error": "Media file not found on this issue."})
+			var deleteErr error
+			txErr := re.App.RunInTransaction(func(txApp core.App) error {
+				txRec, err := txApp.FindRecordById("newsletter_issues", rec.Id)
+				if err != nil {
+					deleteErr = &newsletter.Error{Status: http.StatusNotFound, Message: "Newsletter issue not found."}
+					return deleteErr
+				}
+				mediaFiles := txRec.GetStringSlice("media")
+				if !slices.Contains(mediaFiles, filename) {
+					deleteErr = &newsletter.Error{Status: http.StatusNotFound, Message: "Media file not found on this issue."}
+					return deleteErr
+				}
+				detail, err := catalog.BuildIssueDetail(txApp, txRec)
+				if err != nil {
+					return err
+				}
+				for _, b := range detail.Document.Blocks {
+					if b.Type == "image" && strings.TrimSpace(b.MediaFile) == filename {
+						deleteErr = &newsletter.Error{Status: http.StatusConflict, Message: "This image is used by an image block. Remove or replace that block first."}
+						return deleteErr
+					}
+				}
+				txRec.Set("media-", filename)
+				if err := txApp.Save(txRec); err != nil {
+					deleteErr = &newsletter.Error{Status: http.StatusBadRequest, Message: err.Error()}
+					return deleteErr
+				}
+				return nil
+			})
+			if txErr != nil {
+				if deleteErr != nil {
+					return writeNewsletterError(re, deleteErr)
+				}
+				return writeNewsletterError(re, txErr)
 			}
 
-			detail, err := catalog.BuildIssueDetail(re.App, rec)
+			updated, err := re.App.FindRecordById("newsletter_issues", rec.Id)
 			if err != nil {
 				return err
 			}
-			for _, b := range detail.Document.Blocks {
-				if b.Type == "image" && strings.TrimSpace(b.MediaFile) == filename {
-					return re.JSON(http.StatusConflict, map[string]string{
-						"error": "This image is used by an image block. Remove or replace that block first.",
-					})
-				}
-			}
-
-			rec.Set("media-", filename)
-			if err := re.App.Save(rec); err != nil {
-				return re.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-			}
-
-			payload, err := buildAdminIssuePayload(re.App, rec)
+			payload, err := buildAdminIssuePayload(re.App, updated)
 			if err != nil {
 				return err
 			}
@@ -1038,9 +1055,11 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, importer *op
 				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Sender location must be 120 characters or fewer."})
 			}
 			if replyTo != "" {
-				if addr, err := stdmail.ParseAddress(replyTo); err != nil || addr.Name != "" {
+				normalized, err := newsletter.ValidateEmail(replyTo)
+				if err != nil {
 					return re.JSON(http.StatusBadRequest, map[string]string{"error": "Reply-to email must be a valid email address."})
 				}
+				replyTo = normalized
 			}
 			if notice == "" || len(notice) > 32 {
 				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Notice version must be 1 to 32 characters."})
