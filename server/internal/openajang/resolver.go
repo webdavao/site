@@ -483,7 +483,7 @@ func (r *Resolver) Resolve(ctx context.Context, rawURL string) (ResolveResult, e
 			for _, fl := range disc.FeedLinks {
 				fRes, ferr := r.fetch(reqCtx, fl.URL, MaxAtomBodyBytes, &redirectChain)
 				if ferr != nil {
-					feedWarnings = append(feedWarnings, fmt.Sprintf("Could not fetch discovered feed %s: %v", fl.URL, ferr))
+					feedWarnings = append(feedWarnings, fmt.Sprintf("Could not fetch discovered feed %s: %s", fl.URL, safeFeedWarningReason(ferr)))
 					continue
 				}
 				if fRes.ContentType != AtomEssence && !((fRes.ContentType == "application/xml" || fRes.ContentType == "text/xml") && looksLikeAtomFeed(fRes.Body)) {
@@ -492,7 +492,7 @@ func (r *Resolver) Resolve(ctx context.Context, rawURL string) (ResolveResult, e
 				}
 				parsed, perr := ParseAtomFeed(fRes.Body, fRes.FinalURL.String())
 				if perr != nil {
-					feedWarnings = append(feedWarnings, fmt.Sprintf("Discovered feed %s failed validation: %v", fl.URL, perr))
+					feedWarnings = append(feedWarnings, fmt.Sprintf("Discovered feed %s failed validation.", fl.URL))
 					continue
 				}
 				if feedHasOpenAjangEntries(parsed) {
@@ -532,11 +532,12 @@ type rawOpenAjangDoc struct {
 	Title      string `json:"title"`
 	URL        string `json:"url"`
 	Summary    string `json:"summary"`
-	Status     string `json:"status"`
-	StatusNote string `json:"status_note"`
-	StartsAt   string `json:"starts_at"`
-	EndsAt     string `json:"ends_at"`
-	TimeZone   string `json:"time_zone"`
+	Status           string   `json:"status"`
+	StatusNote       string   `json:"status_note"`
+	StartsAt         string   `json:"starts_at"`
+	EndsAt           string   `json:"ends_at"`
+	TimeZone         string   `json:"time_zone"`
+	PreviousStartsAt []string `json:"previous_starts_at"`
 	Location   *struct {
 		Type     string `json:"type"`
 		Physical *struct {
@@ -564,12 +565,91 @@ type rawOpenAjangDoc struct {
 	Tags []string `json:"tags"`
 }
 
+func safeFeedWarningReason(err error) string {
+	switch {
+	case errors.Is(err, ErrBlockedAddress):
+		return "address is blocked"
+	case errors.Is(err, ErrInvalidURL):
+		return "invalid URL"
+	case errors.Is(err, ErrInvalidDocument):
+		return "invalid or oversized response"
+	default:
+		return "fetch failed"
+	}
+}
+
+func checkNoDuplicateJSONKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	return walkJSONToken(dec, tok)
+}
+
+func walkJSONToken(dec *json.Decoder, tok json.Token) error {
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return fmt.Errorf("expected string object key")
+			}
+			if _, dup := seen[key]; dup {
+				return fmt.Errorf("duplicate JSON key %q", key)
+			}
+			seen[key] = struct{}{}
+			valTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if err := walkJSONToken(dec, valTok); err != nil {
+				return err
+			}
+		}
+		// consume closing '}'
+		_, err := dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			elemTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if err := walkJSONToken(dec, elemTok); err != nil {
+				return err
+			}
+		}
+		// consume closing ']'
+		_, err := dec.Token()
+		return err
+	default:
+		return nil
+	}
+}
+
 // ParseEventDocument parses and validates exactly one OpenAjang 0.1 event JSON document
 // with resilient lossless normalization before strict checks.
 func ParseEventDocument(data []byte, sourceURL string) (ResolvedEvent, []string, error) {
 	trimmedBytes := bytes.TrimSpace(data)
 	if len(trimmedBytes) == 0 || trimmedBytes[0] != '{' {
 		return ResolvedEvent{}, nil, fmt.Errorf("%w: expected a single JSON object", ErrInvalidDocument)
+	}
+
+	dupDec := json.NewDecoder(bytes.NewReader(trimmedBytes))
+	if err := checkNoDuplicateJSONKeys(dupDec); err != nil {
+		return ResolvedEvent{}, nil, fmt.Errorf("%w: invalid JSON", ErrInvalidDocument)
+	}
+	if _, err := dupDec.Token(); err != io.EOF {
+		return ResolvedEvent{}, nil, fmt.Errorf("%w: expected exactly one JSON document", ErrInvalidDocument)
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(trimmedBytes))
@@ -645,6 +725,13 @@ func ParseEventDocument(data []byte, sourceURL string) (ResolvedEvent, []string,
 			warnings = append(warnings, fmt.Sprintf("Event is %s: %s", status, statusNote))
 		} else {
 			warnings = append(warnings, fmt.Sprintf("Event is %s.", status))
+		}
+	} else if status == "rescheduled" {
+		prev := cleanPreviousStartsAt(doc.PreviousStartsAt)
+		if len(prev) > 0 {
+			warnings = append(warnings, fmt.Sprintf("Event was rescheduled (previous start: %s).", prev[0]))
+		} else {
+			warnings = append(warnings, "Event is marked rescheduled without previous_starts_at.")
 		}
 	}
 

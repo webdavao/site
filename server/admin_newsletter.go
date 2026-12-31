@@ -1111,23 +1111,31 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *op
 
 			result, err := resolver.Resolve(re.Request.Context(), body.URL)
 			if err != nil {
-				status := http.StatusBadGateway
-				switch {
-				case errors.Is(err, openajang.ErrInvalidURL),
-					errors.Is(err, openajang.ErrBlockedAddress):
-					status = http.StatusBadRequest
-				case errors.Is(err, openajang.ErrAmbiguousDiscovery),
-					errors.Is(err, openajang.ErrInvalidDocument),
-					errors.Is(err, openajang.ErrNoOpenAjangFound):
-					status = http.StatusUnprocessableEntity
-				}
-				return re.JSON(status, map[string]string{"error": err.Error()})
+				status, msg := safeOpenAjangError(err)
+				return re.JSON(status, map[string]string{"error": msg})
 			}
 			return re.JSON(http.StatusOK, result)
 		})
 
 		return se.Next()
 	})
+}
+
+func safeOpenAjangError(err error) (int, string) {
+	switch {
+	case errors.Is(err, openajang.ErrBlockedAddress):
+		return http.StatusBadRequest, "This address is blocked. Use a public https:// URL."
+	case errors.Is(err, openajang.ErrInvalidURL):
+		return http.StatusBadRequest, "Enter a valid public https:// event, JSON, or Atom feed URL without credentials."
+	case errors.Is(err, openajang.ErrAmbiguousDiscovery):
+		return http.StatusUnprocessableEntity, "This page advertises more than one OpenAjang event document. Paste a direct event.openajang.json URL instead."
+	case errors.Is(err, openajang.ErrNoOpenAjangFound):
+		return http.StatusUnprocessableEntity, "No OpenAjang event document or Atom feed link was found on that page."
+	case errors.Is(err, openajang.ErrInvalidDocument):
+		return http.StatusUnprocessableEntity, "The remote URL did not return a valid OpenAjang 0.1 event document or Atom 1.0 feed."
+	default:
+		return http.StatusBadGateway, "Could not fetch the remote URL."
+	}
 }
 
 func findIssueByIDOrSlug(app core.App, idOrSlug string) (*core.Record, error) {

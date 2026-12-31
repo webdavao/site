@@ -35,7 +35,7 @@ func looksLikeAtomFeed(body []byte) bool {
 			}
 			return false
 		case xml.StartElement:
-			return t.Name.Local == "feed" && (t.Name.Space == atomNamespace || t.Name.Space == "")
+			return t.Name.Local == "feed" && t.Name.Space == atomNamespace
 		default:
 			return false
 		}
@@ -76,6 +76,7 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 	sawRoot := false
 	inFeed := false
 	inEntry := false
+	baseStack := []*url.URL{baseURL}
 	var currentEntry FeedEntry
 	var textTarget *string
 	var textBuf strings.Builder
@@ -87,7 +88,7 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: invalid atom XML: %v", ErrInvalidDocument, err)
+			return nil, fmt.Errorf("%w: invalid atom XML", ErrInvalidDocument)
 		}
 
 		switch t := tok.(type) {
@@ -99,6 +100,13 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 			if depth > MaxAtomNestingDepth {
 				return nil, fmt.Errorf("%w: atom XML exceeds maximum nesting depth (%d)", ErrInvalidDocument, MaxAtomNestingDepth)
 			}
+
+			parentBase := baseStack[len(baseStack)-1]
+			elemBase, baseErr := resolveElementXMLBase(parentBase, t.Attr)
+			if baseErr != nil {
+				return nil, fmt.Errorf("%w: invalid xml:base attribute", ErrInvalidDocument)
+			}
+			baseStack = append(baseStack, elemBase)
 
 			if !sawRoot {
 				sawRoot = true
@@ -143,7 +151,7 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 					textBuf.Reset()
 					textDepth = depth
 				case "link":
-					applyAtomEntryLink(&currentEntry, t.Attr, baseURL)
+					applyAtomEntryLink(&currentEntry, t.Attr, elemBase)
 				}
 			}
 
@@ -167,6 +175,9 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 			if inFeed && depth == 1 && t.Name.Local == "feed" {
 				inFeed = false
 			}
+			if len(baseStack) > 1 {
+				baseStack = baseStack[:len(baseStack)-1]
+			}
 			depth--
 		}
 	}
@@ -175,6 +186,42 @@ func ParseAtomFeed(data []byte, feedURL string) (*DiscoveredFeed, error) {
 		return nil, fmt.Errorf("%w: missing Atom 1.0 <feed> root element", ErrInvalidDocument)
 	}
 	return feed, nil
+}
+
+const xmlNamespace = "http://www.w3.org/XML/1998/namespace"
+
+func resolveElementXMLBase(parent *url.URL, attrs []xml.Attr) (*url.URL, error) {
+	rawBase := ""
+	for _, a := range attrs {
+		if (a.Name.Space == xmlNamespace || a.Name.Space == "xml") && a.Name.Local == "base" {
+			rawBase = strings.TrimSpace(a.Value)
+			break
+		}
+	}
+	if rawBase == "" {
+		return parent, nil
+	}
+	if err := validateRawURLRef(rawBase); err != nil {
+		return nil, err
+	}
+	ref, err := url.Parse(rawBase)
+	if err != nil {
+		return nil, err
+	}
+	if parent != nil {
+		resolved := parent.ResolveReference(ref)
+		if _, err := normalizeDiscoveryURL(resolved); err != nil {
+			return nil, err
+		}
+		return resolved, nil
+	}
+	if !ref.IsAbs() {
+		return nil, ErrInvalidURL
+	}
+	if _, err := normalizeDiscoveryURL(ref); err != nil {
+		return nil, err
+	}
+	return ref, nil
 }
 
 func applyAtomEntryLink(entry *FeedEntry, attrs []xml.Attr, baseURL *url.URL) {

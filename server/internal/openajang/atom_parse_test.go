@@ -96,6 +96,45 @@ func TestParseAtomFeedSecurityRejections(t *testing.T) {
 	}
 }
 
+func TestParseAtomFeedXMLBase(t *testing.T) {
+	raw := `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://events.example/v1/">
+  <title>Scoped Base Feed</title>
+  <entry>
+    <id>https://events.example/v1/meetup-1</id>
+    <title>Feed-scoped entry</title>
+    <link rel="alternate" type="application/vnd.openajang+json" href="meetup-1/event.openajang.json"/>
+  </entry>
+  <entry xml:base="archive/">
+    <id>https://events.example/v1/archive/meetup-2</id>
+    <title>Entry-scoped entry</title>
+    <link rel="alternate" type="text/html" href="meetup-2/"/>
+  </entry>
+</feed>`
+
+	feed, err := ParseAtomFeed([]byte(raw), "https://other.example/events.atom")
+	if err != nil {
+		t.Fatalf("ParseAtomFeed with xml:base failed: %v", err)
+	}
+	if len(feed.Entries) != 2 {
+		t.Fatalf("Entries len = %d, want 2", len(feed.Entries))
+	}
+	if got := feed.Entries[0].DocumentURL; got != "https://events.example/v1/meetup-1/event.openajang.json" {
+		t.Fatalf("Entries[0].DocumentURL = %q", got)
+	}
+	if got := feed.Entries[1].EventURL; got != "https://events.example/v1/archive/meetup-2/" {
+		t.Fatalf("Entries[1].EventURL = %q", got)
+	}
+
+	badBase := `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="javascript:alert(1)">
+  <title>Bad Base</title>
+</feed>`
+	if _, err := ParseAtomFeed([]byte(badBase), "https://other.example/events.atom"); !errors.Is(err, ErrInvalidDocument) {
+		t.Fatalf("expected ErrInvalidDocument for invalid xml:base, got %v", err)
+	}
+}
+
 func TestLooksLikeAtomFeed(t *testing.T) {
 	if !looksLikeAtomFeed([]byte("  \n<?xml version=\"1.0\"?><!-- c --><feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>")) {
 		t.Fatal("expected Atom feed to be detected")

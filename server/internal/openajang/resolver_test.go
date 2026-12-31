@@ -145,6 +145,9 @@ func TestResolverHeadersAndDirectJSON(t *testing.T) {
 		case "/wrong-type":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"openajang":"0.1","type":"article","title":"Nope","url":"https://a.example","starts_at":"2026-12-20"}`))
+		case "/dup-key.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"openajang":"0.1","type":"event","title":"First","title":"Second","url":"https://a.example","starts_at":"2027-01-10"}`))
 		case "/huge":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(strings.Repeat("a", MaxJSONBodyBytes+10)))
@@ -191,7 +194,7 @@ func TestResolverHeadersAndDirectJSON(t *testing.T) {
 		t.Fatalf("unexpected provenance: %+v", got.Provenance)
 	}
 
-	for _, path := range []string{"/concat.json", "/missing-version.json", "/invalid-json", "/wrong-type", "/huge"} {
+	for _, path := range []string{"/concat.json", "/dup-key.json", "/missing-version.json", "/invalid-json", "/wrong-type", "/huge"} {
 		if _, err := res.Resolve(context.Background(), srv.URL+path); !errors.Is(err, ErrInvalidDocument) {
 			t.Errorf("%s: got err %v, want ErrInvalidDocument", path, err)
 		}
@@ -206,6 +209,24 @@ func TestResolverHeadersAndDirectJSON(t *testing.T) {
 	}
 	if !strings.HasSuffix(parsed.Note, "...") || strings.ContainsRune(parsed.Note, '\uFFFD') {
 		t.Fatalf("expected clean UTF-8 truncation, got %q", parsed.Note)
+	}
+
+	// Rescheduled status surfaces previous_starts_at or warns when omitted.
+	reschedWithPrev := `{"openajang":"0.1","type":"event","title":"Moved","url":"https://a.example","status":"rescheduled","starts_at":"2027-02-01T18:00:00+08:00","previous_starts_at":["2027-01-25T18:00:00+08:00"]}`
+	_, rWarn, err := ParseEventDocument([]byte(reschedWithPrev), "https://a.example/event.openajang.json")
+	if err != nil {
+		t.Fatalf("rescheduled doc failed: %v", err)
+	}
+	if len(rWarn) != 1 || !strings.Contains(rWarn[0], "2027-01-25T18:00:00+08:00") {
+		t.Fatalf("expected previous_starts_at warning, got %v", rWarn)
+	}
+	reschedNoPrev := `{"openajang":"0.1","type":"event","title":"Moved","url":"https://a.example","status":"rescheduled","starts_at":"2027-02-01T18:00:00+08:00"}`
+	_, rWarn2, err := ParseEventDocument([]byte(reschedNoPrev), "https://a.example/event.openajang.json")
+	if err != nil {
+		t.Fatalf("rescheduled doc without previous_starts_at failed: %v", err)
+	}
+	if len(rWarn2) != 1 || !strings.Contains(rWarn2[0], "previous_starts_at") {
+		t.Fatalf("expected missing previous_starts_at warning, got %v", rWarn2)
 	}
 }
 

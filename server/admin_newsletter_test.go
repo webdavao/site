@@ -227,6 +227,11 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	if atomImportRec.Code != http.StatusOK || !strings.Contains(atomImportRec.Body.String(), `"kind":"feed"`) || !strings.Contains(atomImportRec.Body.String(), "Davao Events Feed") {
 		t.Fatalf("import-openajang atom = %d: %s", atomImportRec.Code, atomImportRec.Body.String())
 	}
+	// Blocked IP error must be sanitized (no internal IP/dial leakage).
+	blockedRec := doCookie(http.MethodPost, "/api/admin/newsletter/import-openajang", `{"url":"https://169.254.169.254/latest/meta-data/"}`, true)
+	if blockedRec.Code != http.StatusBadRequest || strings.Contains(blockedRec.Body.String(), "169.254.169.254") || strings.Contains(blockedRec.Body.String(), "dial") {
+		t.Fatalf("blocked import-openajang leaked internals or wrong status = %d: %s", blockedRec.Code, blockedRec.Body.String())
+	}
 
 	// 9. Submission promotion to linkCard.
 	subCol, _ := app.FindCollectionByNameOrId("submissions")
