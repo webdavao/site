@@ -23,7 +23,7 @@ func TestEmailRendererConfigLimitsAreNotSilentlyReplaced(t *testing.T) {
 
 	noTimeout := NewPBSSRRendererWithConfig(email.Config{
 		Runtime: runtime.Config{
-			Bundle:        runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; }, list() { return [{ name: "issue" }, { name: "welcome" }, { name: "submissionAlert" }]; } };`)),
+			Bundle:        runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; }, list() { return [{ name: "issue" }, { name: "welcome" }, { name: "confirmSubscription" }, { name: "submissionAlert" }]; } };`)),
 			RenderTimeout: runtime.NoTimeout,
 		},
 	})
@@ -47,7 +47,7 @@ func TestEmailRendererExecution(t *testing.T) {
 				Execution: tc.execution,
 				Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = {
 					render() { return {html: "<p>ok</p>"}; },
-					list() { return [{name:"issue"}, {name:"welcome"}, {name:"submissionAlert"}]; }
+					list() { return [{name:"issue"}, {name:"welcome"}, {name:"confirmSubscription"}, {name:"submissionAlert"}]; }
 				};`)),
 			}})
 			defer renderer.Close()
@@ -65,7 +65,7 @@ func TestEmailRendererExecution(t *testing.T) {
 
 func TestEmailFallbackSubjectWording(t *testing.T) {
 	emptySubjectBundle := []byte(`globalThis.__PB_EMAIL__ = {
-		list() { return [{ name: "issue" }, { name: "welcome" }, { name: "submissionAlert" }]; },
+		list() { return [{ name: "issue" }, { name: "welcome" }, { name: "confirmSubscription" }, { name: "submissionAlert" }]; },
 		render(name, props) {
 			return {
 				subject: "   ",
@@ -102,6 +102,17 @@ func TestEmailFallbackSubjectWording(t *testing.T) {
 	}
 	if welcome.Subject != "Welcome to webDavao Newsletter" {
 		t.Fatalf("welcome fallback subject = %q", welcome.Subject)
+	}
+
+	confirm, err := renderer.RenderConfirmSubscription(ctx, ConfirmSubscriptionEmailProps{
+		Email:      "user@example.com",
+		ConfirmURL: "https://webdavao.org/subscribe/confirm?token=abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirm.Subject != "Confirm your subscription to webDavao Newsletter" {
+		t.Fatalf("confirm fallback subject = %q", confirm.Subject)
 	}
 
 	alert, err := renderer.RenderSubmissionAlert(ctx, SubmissionAlertEmailProps{Kind: "event", Title: "CSS Meetup"})

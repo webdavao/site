@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import emails from './entry-email';
+import { ConfirmSubscriptionEmail } from './emails/ConfirmSubscriptionEmail';
 import { NewsletterIssueEmail } from './emails/NewsletterIssueEmail';
 import { SubmissionAlertEmail } from './emails/SubmissionAlertEmail';
 import { WelcomeEmail } from './emails/WelcomeEmail';
 
 describe('entry-email', () => {
-  it('lists issue, welcome, and submissionAlert templates', () => {
+  it('lists issue, welcome, confirmSubscription, and submissionAlert templates', () => {
     const list = emails.list();
-    expect(list.map((entry) => entry.name)).toEqual(['issue', 'welcome', 'submissionAlert']);
+    expect(list.map((entry) => entry.name)).toEqual([
+      'issue',
+      'welcome',
+      'confirmSubscription',
+      'submissionAlert',
+    ]);
   });
 
   it('renders newsletter issue email with subject, Read on the web, verbatim Resend unsubscribe placeholder, and inlined styles', async () => {
@@ -57,6 +63,19 @@ describe('entry-email', () => {
     expect(rendered.html).toContain('Local-first demos and December meetups');
     expect(rendered.html).toContain('https://webdavao.org/newsletter/issue-01');
     expect(rendered.html).not.toContain('Issue #');
+  });
+
+  it('renders confirmSubscription email with subject, 48-hour notice, confirm URL, location, and clean plain text', async () => {
+    const rendered = await emails.render('confirmSubscription', ConfirmSubscriptionEmail.PreviewProps);
+
+    expect(rendered.subject).toBe('Confirm your subscription to webDavao Newsletter');
+    expect(rendered.html).toContain('Confirm my subscription');
+    expect(rendered.html).toContain('https://webdavao.org/subscribe/confirm?token=sample-confirmation-token');
+    expect(rendered.html).toContain('48 hours');
+    expect(rendered.html).toContain('We send one email a week.');
+    expect(rendered.html).toContain('Davao City, Philippines');
+    expect(rendered.text.toLowerCase()).toContain('confirm your subscription');
+    expect(rendered.text).not.toContain('<');
   });
 
   it('renders submission alert email with subject, clickable url, and admin link', async () => {

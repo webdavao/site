@@ -85,6 +85,18 @@ type WelcomeEmailProps struct {
 	SenderLocation   string              `json:"senderLocation,omitempty"`
 }
 
+// ConfirmSubscriptionEmailProps matches the "confirmSubscription" template contract in web/src/entry-email.tsx.
+type ConfirmSubscriptionEmailProps struct {
+	SiteName         string `json:"siteName"`
+	Origin           string `json:"origin"`
+	ContactEmail     string `json:"contactEmail"`
+	Email            string `json:"email,omitempty"`
+	ConfirmURL       string `json:"confirmUrl"`
+	ScheduleSentence string `json:"scheduleSentence,omitempty"`
+	SenderLocation   string `json:"senderLocation,omitempty"`
+	ExpiresInHours   int    `json:"expiresInHours,omitempty"`
+}
+
 // SubmissionAlertEmailProps matches the "submissionAlert" template contract in web/src/entry-email.tsx.
 type SubmissionAlertEmailProps struct {
 	Origin         string `json:"origin"`
@@ -100,14 +112,16 @@ type SubmissionAlertEmailProps struct {
 }
 
 var (
-	newsletterIssueEmailTemplate = email.NewTemplate[NewsletterIssueEmailProps]("issue")
-	welcomeEmailTemplate         = email.NewTemplate[WelcomeEmailProps]("welcome")
-	submissionAlertEmailTemplate = email.NewTemplate[SubmissionAlertEmailProps]("submissionAlert")
+	newsletterIssueEmailTemplate     = email.NewTemplate[NewsletterIssueEmailProps]("issue")
+	welcomeEmailTemplate             = email.NewTemplate[WelcomeEmailProps]("welcome")
+	confirmSubscriptionEmailTemplate = email.NewTemplate[ConfirmSubscriptionEmailProps]("confirmSubscription")
+	submissionAlertEmailTemplate     = email.NewTemplate[SubmissionAlertEmailProps]("submissionAlert")
 )
 
 var requiredEmailTemplates = []string{
 	newsletterIssueEmailTemplate.Name,
 	welcomeEmailTemplate.Name,
+	confirmSubscriptionEmailTemplate.Name,
 	submissionAlertEmailTemplate.Name,
 }
 
@@ -116,6 +130,7 @@ type Renderer interface {
 	ValidateTemplates(ctx context.Context) error
 	RenderIssue(ctx context.Context, props NewsletterIssueEmailProps) (email.Message, error)
 	RenderWelcome(ctx context.Context, props WelcomeEmailProps) (email.Message, error)
+	RenderConfirmSubscription(ctx context.Context, props ConfirmSubscriptionEmailProps) (email.Message, error)
 	RenderSubmissionAlert(ctx context.Context, props SubmissionAlertEmailProps) (email.Message, error)
 	Close() error
 	Shutdown(ctx context.Context) error
@@ -190,6 +205,22 @@ func (r *PBSSRRenderer) RenderWelcome(ctx context.Context, props WelcomeEmailPro
 	msg.Subject = strings.TrimSpace(msg.Subject)
 	if msg.Subject == "" {
 		msg.Subject = "Welcome to " + siteconfig.NewsletterName
+	}
+	return msg, nil
+}
+
+// RenderConfirmSubscription renders a double opt-in confirmation email with a fallback subject if blank.
+func (r *PBSSRRenderer) RenderConfirmSubscription(ctx context.Context, props ConfirmSubscriptionEmailProps) (email.Message, error) {
+	if r == nil || r.inner == nil {
+		return email.Message{}, errors.New("email renderer is not configured")
+	}
+	msg, err := confirmSubscriptionEmailTemplate.Render(ctx, r.inner, props)
+	if err != nil {
+		return email.Message{}, err
+	}
+	msg.Subject = strings.TrimSpace(msg.Subject)
+	if msg.Subject == "" {
+		msg.Subject = "Confirm your subscription to " + siteconfig.NewsletterName
 	}
 	return msg, nil
 }

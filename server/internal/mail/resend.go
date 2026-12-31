@@ -51,7 +51,7 @@ type BroadcastStatus struct {
 
 // Sender defines the outbound email and audience management port.
 type Sender interface {
-	AddAudienceContact(ctx context.Context, audienceID, email string) (string, error)
+	AddAudienceContact(ctx context.Context, audienceID, email, idempotencyKey string) (string, error)
 	SendEmail(ctx context.Context, req EmailRequest) (string, error)
 	CreateBroadcast(ctx context.Context, req BroadcastRequest) (string, error)
 	GetBroadcast(ctx context.Context, broadcastID string) (BroadcastStatus, error)
@@ -105,7 +105,7 @@ func NewResendClient(apiKey string, opts ...ResendOption) *ResendClient {
 	return c
 }
 
-func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email string) (string, error) {
+func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email, idempotencyKey string) (string, error) {
 	payload := map[string]any{
 		"email":        email,
 		"unsubscribed": false,
@@ -114,7 +114,7 @@ func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email
 		ID string `json:"id"`
 	}
 	endpoint := fmt.Sprintf("/audiences/%s/contacts", url.PathEscape(audienceID))
-	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &res); err != nil {
+	if err := c.doJSONWithKey(ctx, http.MethodPost, endpoint, payload, &res, idempotencyKey); err != nil {
 		return "", err
 	}
 	return res.ID, nil
