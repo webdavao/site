@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 
@@ -300,5 +301,81 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	reconcileRec := doCookie(http.MethodPost, "/api/admin/newsletter/issues/"+created.ID+"/reconcile", `{}`, true)
 	if reconcileRec.Code != http.StatusOK || !strings.Contains(reconcileRec.Body.String(), `"cleared":true`) {
 		t.Fatalf("reconcile = %d: %s", reconcileRec.Code, reconcileRec.Body.String())
+	}
+
+	// 13. URL-less idea promotes cleanly as callout; linkCard rejects URL-less submission.
+	ideaRec := core.NewRecord(subCol)
+	ideaRec.Set("kind", "idea")
+	ideaRec.Set("title", "CSS Grid Workshop Idea")
+	ideaRec.Set("url", "")
+	ideaRec.Set("description", "A hands-on evening session covering subgrid and container queries.")
+	ideaRec.Set("submitter_name", "Alex")
+	ideaRec.Set("submitter_email", "alex@davao.example")
+	ideaRec.Set("status", "new")
+	if err := app.Save(ideaRec); err != nil {
+		t.Fatal(err)
+	}
+	badLinkPromo := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+ideaRec.Id+"/promote", `{"target":"linkCard","issueId":"`+created.ID+`"}`, true)
+	if badLinkPromo.Code != http.StatusBadRequest {
+		t.Fatalf("promote URL-less idea as linkCard = %d, want 400: %s", badLinkPromo.Code, badLinkPromo.Body.String())
+	}
+	calloutPromo := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+ideaRec.Id+"/promote", `{"target":"callout","issueId":"`+created.ID+`"}`, true)
+	if calloutPromo.Code != http.StatusOK || !strings.Contains(calloutPromo.Body.String(), `"target":"callout"`) {
+		t.Fatalf("promote URL-less idea as callout = %d: %s", calloutPromo.Code, calloutPromo.Body.String())
+	}
+
+	// 14. PATCH submission status and editable copy.
+	patchSub := doCookie(http.MethodPatch, "/api/admin/newsletter/submissions/"+ideaRec.Id, `{"status":"archived","title":"CSS Subgrid Workshop"}`, true)
+	if patchSub.Code != http.StatusOK || !strings.Contains(patchSub.Body.String(), `"status":"archived"`) || !strings.Contains(patchSub.Body.String(), `"title":"CSS Subgrid Workshop"`) {
+		t.Fatalf("patch submission = %d: %s", patchSub.Code, patchSub.Body.String())
+	}
+	badPatchSub := doCookie(http.MethodPatch, "/api/admin/newsletter/submissions/"+ideaRec.Id, `{"status":"bogus"}`, true)
+	if badPatchSub.Code != http.StatusBadRequest {
+		t.Fatalf("bad patch submission status = %d, want 400", badPatchSub.Code)
+	}
+
+	// 15. Subscriber list filter/search + waitingOnBackoff / force / single-id retry.
+	subTableCol, _ := app.FindCollectionByNameOrId("subscribers")
+	waitingSub := core.NewRecord(subTableCol)
+	waitingSub.Set("email", "waiting-sync@example.com")
+	waitingSub.Set("source", "web")
+	waitingSub.Set("status", "pending_sync")
+	waitingSub.Set("confirmed_at", time.Now().UTC().Format(time.RFC3339))
+	waitingSub.Set("sync_attempts", 1)
+	waitingSub.Set("next_sync_at", time.Now().UTC().Add(30*time.Minute).Format(time.RFC3339))
+	if err := app.Save(waitingSub); err != nil {
+		t.Fatal(err)
+	}
+
+	listAttn := doCookie(http.MethodGet, "/api/admin/newsletter/subscribers?status=attention&q=waiting-sync", "", false)
+	if listAttn.Code != http.StatusOK || !strings.Contains(listAttn.Body.String(), `"waiting-sync@example.com"`) || !strings.Contains(listAttn.Body.String(), `"total":1`) {
+		t.Fatalf("GET /subscribers?status=attention&q=waiting-sync = %d: %s", listAttn.Code, listAttn.Body.String())
+	}
+
+	retryNormal := doCookie(http.MethodPost, "/api/admin/newsletter/subscribers/retry-sync", `{"force":false}`, true)
+	if retryNormal.Code != http.StatusOK || !strings.Contains(retryNormal.Body.String(), `"waitingOnBackoff":1`) || !strings.Contains(retryNormal.Body.String(), `"processed":0`) {
+		t.Fatalf("retry-sync normal = %d: %s", retryNormal.Code, retryNormal.Body.String())
+	}
+
+	retrySingle := doCookie(http.MethodPost, "/api/admin/newsletter/subscribers/retry-sync", `{"id":"`+waitingSub.Id+`"}`, true)
+	if retrySingle.Code != http.StatusOK || !strings.Contains(retrySingle.Body.String(), `"succeeded":1`) {
+		t.Fatalf("retry-sync single id = %d: %s", retrySingle.Code, retrySingle.Body.String())
+	}
+
+	// 16. Available events format WhenLabel in Asia/Manila (no raw RFC3339).
+	reloadedIssue := doCookie(http.MethodGet, "/api/admin/newsletter/issues/"+created.ID, "", false)
+	if reloadedIssue.Code != http.StatusOK {
+		t.Fatalf("GET issue = %d: %s", reloadedIssue.Code, reloadedIssue.Body.String())
+	}
+	var reloaded adminIssuePayload
+	if err := json.Unmarshal(reloadedIssue.Body.Bytes(), &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.AvailableEvents) > 0 {
+		for _, ev := range reloaded.AvailableEvents {
+			if strings.Contains(ev.WhenLabel, "T") && strings.Contains(ev.WhenLabel, "Z") {
+				t.Errorf("availableEvent %q still has raw RFC3339 whenLabel %q", ev.Title, ev.WhenLabel)
+			}
+		}
 	}
 }

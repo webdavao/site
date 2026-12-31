@@ -111,13 +111,19 @@ type ConfirmResult struct {
 	LatestIssue *ConfirmLatestIssue `json:"latestIssue"`
 }
 
+// RetrySyncOptions configures manual or scheduled sync retry passes.
+type RetrySyncOptions struct {
+	Force bool
+}
+
 // RetrySyncResult summarizes a single RetryPendingSyncs pass.
 type RetrySyncResult struct {
-	Processed   int `json:"processed"`
-	Succeeded   int `json:"succeeded"`
-	Rescheduled int `json:"rescheduled"`
-	Failed      int `json:"failed"`
-	Alerted     int `json:"alerted"`
+	Processed        int `json:"processed"`
+	Succeeded        int `json:"succeeded"`
+	Rescheduled      int `json:"rescheduled"`
+	Failed           int `json:"failed"`
+	Alerted          int `json:"alerted"`
+	WaitingOnBackoff int `json:"waitingOnBackoff"`
 }
 
 // SubmitRequest captures the payload for POST /api/submit.
@@ -595,6 +601,13 @@ func (s *Service) ConfirmSubscription(ctx context.Context, app core.App, clientI
 // using exponential backoff (5m, 15m, 1h, 4h, 12h). After maxSyncAttempts failed attempts,
 // rows transition to sync_failed and trigger a single admin alert email.
 func (s *Service) RetryPendingSyncs(ctx context.Context, app core.App, limit int) (RetrySyncResult, error) {
+	return s.RetryPendingSyncsWithOptions(ctx, app, limit, RetrySyncOptions{})
+}
+
+// RetryPendingSyncsWithOptions retries confirmed pending_sync subscribers.
+// When opts.Force is true, next_sync_at backoff is ignored. When false, rows still
+// waiting on backoff are counted in RetrySyncResult.WaitingOnBackoff.
+func (s *Service) RetryPendingSyncsWithOptions(ctx context.Context, app core.App, limit int, opts RetrySyncOptions) (RetrySyncResult, error) {
 	if limit <= 0 {
 		limit = defaultSyncRetryBatchSize
 	}
@@ -607,77 +620,153 @@ func (s *Service) RetryPendingSyncs(ctx context.Context, app core.App, limit int
 	now := s.currentTime()
 	nowRFC := now.Format(time.RFC3339)
 
+	var result RetrySyncResult
+	filter := "status = 'pending_sync' && confirmed_at != '' && (next_sync_at = '' || next_sync_at <= {:now})"
+	params := dbx.Params{"now": nowRFC}
+	if opts.Force {
+		filter = "status = 'pending_sync' && confirmed_at != ''"
+		params = nil
+	} else {
+		waiting, wErr := app.FindRecordsByFilter(
+			"subscribers",
+			"status = 'pending_sync' && confirmed_at != '' && next_sync_at > {:now}",
+			"",
+			0,
+			0,
+			dbx.Params{"now": nowRFC},
+		)
+		if wErr == nil {
+			result.WaitingOnBackoff = len(waiting)
+		}
+	}
+
 	records, err := app.FindRecordsByFilter(
 		"subscribers",
-		"status = 'pending_sync' && confirmed_at != '' && (next_sync_at = '' || next_sync_at <= {:now})",
+		filter,
 		"next_sync_at",
 		limit,
 		0,
-		dbx.Params{"now": nowRFC},
+		params,
 	)
 	if err != nil {
 		return RetrySyncResult{}, err
 	}
 
-	var result RetrySyncResult
 	client := s.newSender(cfg.ResendAPIKey)
-
 	for _, record := range records {
-		result.Processed++
-		addr := record.GetString("email")
-		attempts := record.GetInt("sync_attempts") + 1
-		idempotencyKey := fmt.Sprintf("sub-sync-%s-try-%d", record.Id, attempts)
-
-		contactID, syncErr := client.AddAudienceContact(ctx, cfg.ResendAudienceID, addr, idempotencyKey)
-		if syncErr == nil {
-			record.Set("resend_contact_id", contactID)
-			record.Set("status", "active")
-			record.Set("sync_attempts", 0)
-			record.Set("next_sync_at", "")
-			record.Set("last_sync_error", "")
-			record.Set("sync_alerted_at", "")
-			if saveErr := app.Save(record); saveErr != nil {
-				return result, saveErr
-			}
-			result.Succeeded++
-			continue
-		}
-
-		truncatedErr := truncateString(syncErr.Error(), maxSyncErrorLen)
-		record.Set("sync_attempts", attempts)
-		record.Set("last_sync_error", truncatedErr)
-
-		if attempts >= maxSyncAttempts {
-			record.Set("status", "sync_failed")
-			record.Set("next_sync_at", "")
-			result.Failed++
-
-			if record.GetString("sync_alerted_at") == "" && cfg.AdminNotifyEmail != "" {
-				if alertErr := s.sendSyncFailedAlert(ctx, cfg, client, record, attempts, truncatedErr); alertErr != nil {
-					app.Logger().Warn("failed to send sync failure admin alert", "subscriber_id", record.Id, "error", alertErr)
-				} else {
-					record.Set("sync_alerted_at", nowRFC)
-					result.Alerted++
-				}
-			}
-		} else {
-			idx := attempts - 1
-			if idx < 0 {
-				idx = 0
-			}
-			if idx >= len(syncBackoffSchedule) {
-				idx = len(syncBackoffSchedule) - 1
-			}
-			record.Set("next_sync_at", now.Add(syncBackoffSchedule[idx]).Format(time.RFC3339))
-			result.Rescheduled++
-		}
-
-		if saveErr := app.Save(record); saveErr != nil {
-			return result, saveErr
+		if err := s.retrySubscriberRecord(ctx, app, cfg, client, record, now, nowRFC, &result); err != nil {
+			return result, err
 		}
 	}
 
 	return result, nil
+}
+
+// RetrySubscriberSync immediately retries Resend audience syncing for a single confirmed
+// subscriber in pending_sync or sync_failed, ignoring next_sync_at backoff.
+func (s *Service) RetrySubscriberSync(ctx context.Context, app core.App, subscriberID string) (RetrySyncResult, error) {
+	id := strings.TrimSpace(subscriberID)
+	if id == "" {
+		return RetrySyncResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: "Subscriber ID is required.",
+		}
+	}
+
+	cfg := siteconfig.Load(app)
+	if cfg.ResendAPIKey == "" || cfg.ResendAudienceID == "" {
+		return RetrySyncResult{}, &Error{
+			Status:  http.StatusServiceUnavailable,
+			Message: "RESEND_API_KEY and RESEND_AUDIENCE_ID must be configured before retrying sync.",
+		}
+	}
+
+	record, err := app.FindRecordById("subscribers", id)
+	if err != nil {
+		return RetrySyncResult{}, &Error{
+			Status:  http.StatusNotFound,
+			Message: "Subscriber not found.",
+		}
+	}
+
+	st := record.GetString("status")
+	if record.GetString("confirmed_at") == "" || (st != "pending_sync" && st != "sync_failed") {
+		return RetrySyncResult{}, &Error{
+			Status:  http.StatusBadRequest,
+			Message: "Only confirmed subscribers in pending_sync or sync_failed can be retried.",
+		}
+	}
+
+	now := s.currentTime()
+	nowRFC := now.Format(time.RFC3339)
+	client := s.newSender(cfg.ResendAPIKey)
+	var result RetrySyncResult
+	if err := s.retrySubscriberRecord(ctx, app, cfg, client, record, now, nowRFC, &result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (s *Service) retrySubscriberRecord(
+	ctx context.Context,
+	app core.App,
+	cfg siteconfig.Config,
+	client mail.Sender,
+	record *core.Record,
+	now time.Time,
+	nowRFC string,
+	result *RetrySyncResult,
+) error {
+	result.Processed++
+	addr := record.GetString("email")
+	attempts := record.GetInt("sync_attempts") + 1
+	idempotencyKey := fmt.Sprintf("sub-sync-%s-try-%d", record.Id, attempts)
+
+	contactID, syncErr := client.AddAudienceContact(ctx, cfg.ResendAudienceID, addr, idempotencyKey)
+	if syncErr == nil {
+		record.Set("resend_contact_id", contactID)
+		record.Set("status", "active")
+		record.Set("sync_attempts", 0)
+		record.Set("next_sync_at", "")
+		record.Set("last_sync_error", "")
+		record.Set("sync_alerted_at", "")
+		if saveErr := app.Save(record); saveErr != nil {
+			return saveErr
+		}
+		result.Succeeded++
+		return nil
+	}
+
+	truncatedErr := truncateString(syncErr.Error(), maxSyncErrorLen)
+	record.Set("sync_attempts", attempts)
+	record.Set("last_sync_error", truncatedErr)
+
+	if attempts >= maxSyncAttempts {
+		record.Set("status", "sync_failed")
+		record.Set("next_sync_at", "")
+		result.Failed++
+
+		if record.GetString("sync_alerted_at") == "" && cfg.AdminNotifyEmail != "" {
+			if alertErr := s.sendSyncFailedAlert(ctx, cfg, client, record, attempts, truncatedErr); alertErr != nil {
+				app.Logger().Warn("failed to send sync failure admin alert", "subscriber_id", record.Id, "error", alertErr)
+			} else {
+				record.Set("sync_alerted_at", nowRFC)
+				result.Alerted++
+			}
+		}
+	} else {
+		idx := attempts - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(syncBackoffSchedule) {
+			idx = len(syncBackoffSchedule) - 1
+		}
+		record.Set("next_sync_at", now.Add(syncBackoffSchedule[idx]).Format(time.RFC3339))
+		result.Rescheduled++
+	}
+
+	return app.Save(record)
 }
 
 // RegisterSyncRetryCron schedules periodic Resend sync retries every 5 minutes.
@@ -1477,7 +1566,7 @@ func (s *Service) SendSubmissionAlertBestEffort(
 	}
 }
 
-// PromoteSubmission converts a community submission into a draft linkCard block,
+// PromoteSubmission converts a community submission into a draft linkCard or callout block,
 // issue_events row (plus optional draft event record), or featured_projects record
 // attached to the target issue, atomically recording submissions.status and promoted_ref.
 func (s *Service) PromoteSubmission(
@@ -1488,10 +1577,10 @@ func (s *Service) PromoteSubmission(
 	createDraftEvent bool,
 ) (PromoteResult, error) {
 	target = strings.TrimSpace(target)
-	if target != "linkCard" && target != "event" && target != "project" {
+	if target != "linkCard" && target != "callout" && target != "event" && target != "project" {
 		return PromoteResult{}, &Error{
 			Status:  http.StatusBadRequest,
-			Message: "target must be linkCard, event, or project.",
+			Message: "target must be linkCard, callout, event, or project.",
 		}
 	}
 
@@ -1569,6 +1658,80 @@ func (s *Service) PromoteSubmission(
 				Title: subTitle,
 				URL:   subURL,
 				Note:  note,
+			})
+			allowedMedia := make(map[string]bool)
+			for _, mf := range issueRec.GetStringSlice("media") {
+				allowedMedia[mf] = true
+			}
+			if err := issuedoc.ValidateBlocks(doc, allowedMedia); err != nil {
+				return &Error{
+					Status:  http.StatusBadRequest,
+					Message: fmt.Sprintf("Failed to validate updated issue blocks: %v", err),
+				}
+			}
+			encoded, err := json.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			issueRec.Set("blocks", string(encoded))
+			if err := txApp.Save(issueRec); err != nil {
+				return err
+			}
+			ref := "issue:" + issueSlug
+			sub.Set("status", "reviewed")
+			sub.Set("promoted_ref", ref)
+			if err := txApp.Save(sub); err != nil {
+				return err
+			}
+			result = PromoteResult{
+				OK:          true,
+				Target:      target,
+				IssueID:     issueRec.Id,
+				IssueSlug:   issueSlug,
+				Status:      "reviewed",
+				PromotedRef: ref,
+				CreatedID:   blockID,
+			}
+
+		case "callout":
+			detail, err := catalog.BuildIssueDetail(txApp, issueRec)
+			if err != nil {
+				return err
+			}
+			doc := detail.Document
+			if doc.Version != issuedoc.SchemaVersion {
+				doc = issuedoc.Document{Version: issuedoc.SchemaVersion, Blocks: []issuedoc.Block{}}
+			}
+			blockID := fmt.Sprintf("sub-%s", sub.Id)
+			for _, b := range doc.Blocks {
+				if b.ID == blockID {
+					blockID = fmt.Sprintf("sub-%s-%d", sub.Id, s.currentTime().Unix())
+					break
+				}
+			}
+			children := []issuedoc.InlineNode{}
+			if subDesc != "" {
+				children = append(children, issuedoc.InlineNode{Type: "text", Text: subDesc})
+			}
+			if issuedoc.IsSafeHTTPURL(subURL) {
+				if len(children) > 0 {
+					children = append(children, issuedoc.InlineNode{Type: "text", Text: " "})
+				}
+				children = append(children, issuedoc.InlineNode{
+					Type:     "link",
+					Href:     subURL,
+					Children: []issuedoc.InlineNode{{Type: "text", Text: subURL}},
+				})
+			}
+			if len(children) == 0 {
+				children = append(children, issuedoc.InlineNode{Type: "text", Text: subTitle})
+			}
+			doc.Blocks = append(doc.Blocks, issuedoc.Block{
+				ID:       blockID,
+				Type:     "callout",
+				Tone:     "note",
+				Title:    subTitle,
+				Children: children,
 			})
 			allowedMedia := make(map[string]bool)
 			for _, mf := range issueRec.GetStringSlice("media") {
