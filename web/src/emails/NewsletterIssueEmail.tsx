@@ -43,6 +43,7 @@ export interface NewsletterIssueEmailProps {
   siteName?: string;
   origin?: string;
   contactEmail?: string;
+  senderLocation?: string;
   issueNumber: number;
   slug?: string;
   title: string;
@@ -60,6 +61,7 @@ export interface NewsletterIssueEmailProps {
 
 export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = ({
   origin = DEFAULT_ORIGIN,
+  senderLocation,
   issueNumber,
   title,
   summary,
@@ -82,6 +84,7 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
       origin={baseOrigin}
       title={`${issueLabel}: ${title}`}
       preview={summary?.trim() || splitParagraphs(intro)[0] || issueLabel}
+      senderLocation={senderLocation}
       unsubscribeUrl={unsubscribeUrl}
       mastheadImageUrl={`${baseOrigin}/brand/newsletter-header.png`}
     >

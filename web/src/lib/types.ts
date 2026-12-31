@@ -4,6 +4,10 @@ export interface SiteInfo {
   facebookUrl: string;
   stateOfWebUrl: string;
   pwaPilipinasUrl: string;
+  cadenceAdjective: string;
+  scheduleSentence: string;
+  senderLocation: string;
+  noticeVersion: string;
 }
 
 export interface EventSummary {

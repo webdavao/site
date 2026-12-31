@@ -4,7 +4,7 @@ import { Rss } from 'lucide-react';
 import { SecondaryHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SubscribeWell } from '@/components/SubscribeWell';
-import { issuesQueryOptions } from '@/lib/api';
+import { issuesQueryOptions, siteInfoQueryOptions } from '@/lib/api';
 import { formatIssueDate } from '@/lib/dates';
 import { pageHead } from '@/lib/seo';
 
@@ -36,6 +36,7 @@ export const Route = createFileRoute('/newsletter/')({
 
 function NewsletterArchivePage() {
   const { data } = useSuspenseQuery(issuesQueryOptions);
+  const { data: site } = useSuspenseQuery(siteInfoQueryOptions);
 
   return (
     <>
@@ -61,7 +62,7 @@ function NewsletterArchivePage() {
           </div>
         </header>
 
-        <SubscribeWell buttonLabel="Subscribe" />
+        <SubscribeWell buttonLabel="Subscribe" scheduleSentence={site.scheduleSentence} />
 
         <section aria-labelledby="issues-heading" className="grid gap-4">
           <h2 id="issues-heading" className="text-[1.2rem] font-bold">

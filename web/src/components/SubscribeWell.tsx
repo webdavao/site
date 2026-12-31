@@ -3,9 +3,13 @@ import { postSubscribe } from '@/lib/api';
 
 interface SubscribeWellProps {
   buttonLabel?: string;
+  scheduleSentence?: string;
 }
 
-export function SubscribeWell({ buttonLabel = 'Subscribe' }: SubscribeWellProps) {
+export function SubscribeWell({
+  buttonLabel = 'Subscribe',
+  scheduleSentence = 'We send one email a week.',
+}: SubscribeWellProps) {
   const inputId = useId();
   const [email, setEmail] = useState('');
   const [website, setWebsite] = useState('');
@@ -77,7 +81,8 @@ export function SubscribeWell({ buttonLabel = 'Subscribe' }: SubscribeWellProps)
         </p>
       ) : (
         <p className="text-[0.84rem] text-[var(--ink-muted)]">
-          Unsubscribe anytime. You can also <a href="/newsletter.atom">follow the Atom feed</a>.
+          {scheduleSentence} Unsubscribe anytime. You can also{' '}
+          <a href="/newsletter.atom">follow the Atom feed</a>.
         </p>
       )}
     </div>

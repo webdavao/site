@@ -4,7 +4,7 @@ import { ArrowLeft, Calendar, ExternalLink, MapPin } from 'lucide-react';
 import { SecondaryHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SubscribeWell } from '@/components/SubscribeWell';
-import { issueDetailQueryOptions } from '@/lib/api';
+import { issueDetailQueryOptions, siteInfoQueryOptions } from '@/lib/api';
 import { extractDomain, formatIssueDate } from '@/lib/dates';
 import { pickKindLabel, scopeLabel, splitParagraphs } from '@/lib/format';
 import { pageHead } from '@/lib/seo';
@@ -39,6 +39,7 @@ export const Route = createFileRoute('/newsletter/$slug')({
 function NewsletterIssuePage() {
   const { slug } = Route.useParams();
   const { data } = useSuspenseQuery(issueDetailQueryOptions(slug));
+  const { data: site } = useSuspenseQuery(siteInfoQueryOptions);
   const { issue, prev, next } = data;
 
   return (
@@ -296,9 +297,13 @@ function NewsletterIssuePage() {
         <section className="grid gap-3 pt-2">
           <h2 className="text-[1.1rem] font-bold">Subscribe to the newsletter</h2>
           <p className="m-0 text-[0.94rem] text-[var(--ink-muted)]">
-            A weekly roundup of web picks, Davao tech events, and projects built here.
+            A {site.cadenceAdjective} roundup of web picks, Davao tech events, and projects built
+            here.
           </p>
-          <SubscribeWell buttonLabel="Get the next issue" />
+          <SubscribeWell
+            buttonLabel="Get the next issue"
+            scheduleSentence={site.scheduleSentence}
+          />
         </section>
       </main>
 

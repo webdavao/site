@@ -20,6 +20,10 @@ export const DEFAULT_SITE_INFO: SiteInfo = {
   facebookUrl: 'https://www.facebook.com/webdavao',
   stateOfWebUrl: 'https://state.webdavao.org',
   pwaPilipinasUrl: 'https://pwapilipinas.org',
+  cadenceAdjective: 'weekly',
+  scheduleSentence: 'We send one email a week.',
+  senderLocation: 'Davao City, Philippines',
+  noticeVersion: '2026-12',
 };
 
 async function fetchJson<T>(url: string): Promise<T> {
