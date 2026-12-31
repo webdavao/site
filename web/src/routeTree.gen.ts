@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SubmitRouteImport } from './routes/submit'
+import { Route as AdminNewsletterRouteImport } from './routes/admin.newsletter'
 import { Route as EventsIndexRouteImport } from './routes/events.index'
 import { Route as EventsSlugRouteImport } from './routes/events.$slug'
 import { Route as NewsletterIndexRouteImport } from './routes/newsletter.index'
@@ -26,6 +27,11 @@ const IndexRoute = IndexRouteImport.update({
 const SubmitRoute = SubmitRouteImport.update({
   id: '/submit',
   path: '/submit',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminNewsletterRoute = AdminNewsletterRouteImport.update({
+  id: '/admin/newsletter',
+  path: '/admin/newsletter',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EventsIndexRoute = EventsIndexRouteImport.update({
@@ -62,6 +68,7 @@ const ToolsPatternsRoute = ToolsPatternsRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/submit': typeof SubmitRoute
+  '/admin/newsletter': typeof AdminNewsletterRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
@@ -72,6 +79,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/submit': typeof SubmitRoute
+  '/admin/newsletter': typeof AdminNewsletterRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
@@ -83,6 +91,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/submit': typeof SubmitRoute
+  '/admin/newsletter': typeof AdminNewsletterRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
@@ -95,6 +104,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/submit'
+    | '/admin/newsletter'
     | '/events/$slug'
     | '/newsletter/$slug'
     | '/subscribe/confirm'
@@ -105,6 +115,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/submit'
+    | '/admin/newsletter'
     | '/events/$slug'
     | '/newsletter/$slug'
     | '/subscribe/confirm'
@@ -115,6 +126,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/submit'
+    | '/admin/newsletter'
     | '/events/$slug'
     | '/newsletter/$slug'
     | '/subscribe/confirm'
@@ -126,6 +138,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SubmitRoute: typeof SubmitRoute
+  AdminNewsletterRoute: typeof AdminNewsletterRoute
   EventsSlugRoute: typeof EventsSlugRoute
   NewsletterSlugRoute: typeof NewsletterSlugRoute
   SubscribeConfirmRoute: typeof SubscribeConfirmRoute
@@ -148,6 +161,13 @@ declare module '@tanstack/react-router' {
       path: '/submit'
       fullPath: '/submit'
       preLoaderRoute: typeof SubmitRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/newsletter': {
+      id: '/admin/newsletter'
+      path: '/admin/newsletter'
+      fullPath: '/admin/newsletter'
+      preLoaderRoute: typeof AdminNewsletterRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/events/': {
@@ -198,6 +218,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SubmitRoute: SubmitRoute,
+  AdminNewsletterRoute: AdminNewsletterRoute,
   EventsSlugRoute: EventsSlugRoute,
   NewsletterSlugRoute: NewsletterSlugRoute,
   SubscribeConfirmRoute: SubscribeConfirmRoute,
