@@ -1,9 +1,15 @@
+import type { IssueDocument } from './blocks';
+
 export interface SiteInfo {
   origin: string;
   contactEmail: string;
   facebookUrl: string;
   stateOfWebUrl: string;
   pwaPilipinasUrl: string;
+  cadenceAdjective: string;
+  scheduleSentence: string;
+  senderLocation: string;
+  noticeVersion: string;
 }
 
 export interface EventSummary {
@@ -88,6 +94,10 @@ export interface IssueEvent {
   note: string;
   localEventSlug: string;
   posterUrl?: string;
+  openajangUrl?: string;
+  icsUrl?: string;
+  localEventOpenAjangUrl?: string;
+  localEventIcsUrl?: string;
   sort: number;
 }
 
@@ -105,6 +115,11 @@ export interface FeaturedProject {
 
 export interface IssueDetail extends IssueSummary {
   intro: string;
+  document?: IssueDocument;
+  mediaUrls?: Record<string, string>;
+  emailSubject?: string;
+  scheduledFor?: string;
+  sendState?: string;
   picks: IssuePick[];
   events: IssueEvent[];
   featuredProjects: FeaturedProject[];
@@ -137,11 +152,26 @@ export interface EventDetailResponse {
 export interface SubscribePayload {
   email: string;
   website?: string;
+  source?: string;
+  consentSource?: string;
 }
 
 export interface SubscribeResponse {
   ok: true;
   message: string;
+}
+
+export interface ConfirmLatestIssue {
+  issueNumber?: number;
+  slug: string;
+  title: string;
+  url: string;
+}
+
+export interface ConfirmSubscriptionResponse {
+  ok: true;
+  status: string;
+  latestIssue: ConfirmLatestIssue | null;
 }
 
 export type SubmissionKind = 'project' | 'event' | 'idea';

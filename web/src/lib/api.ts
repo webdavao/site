@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query';
 import { notFound } from '@tanstack/react-router';
 import { DEFAULT_ORIGIN } from './format';
 import type {
+  ConfirmSubscriptionResponse,
   EventDetailResponse,
   EventsListResponse,
   HomeResponse,
@@ -20,6 +21,10 @@ export const DEFAULT_SITE_INFO: SiteInfo = {
   facebookUrl: 'https://www.facebook.com/webdavao',
   stateOfWebUrl: 'https://state.webdavao.org',
   pwaPilipinasUrl: 'https://pwapilipinas.org',
+  cadenceAdjective: 'weekly',
+  scheduleSentence: 'We send one email a week.',
+  senderLocation: 'Davao City, Philippines',
+  noticeVersion: '2026-12',
 };
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -80,6 +85,25 @@ export async function postSubscribe(payload: SubscribePayload): Promise<Subscrib
     );
   }
   return data as SubscribeResponse;
+}
+
+export async function postConfirmSubscription(
+  token: string,
+): Promise<ConfirmSubscriptionResponse> {
+  const response = await fetch('/api/subscribe/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  const data = (await response.json()) as ConfirmSubscriptionResponse | { error?: string };
+  if (!response.ok) {
+    throw new Error(
+      'error' in data && data.error
+        ? data.error
+        : 'This confirmation link is invalid or has expired.',
+    );
+  }
+  return data as ConfirmSubscriptionResponse;
 }
 
 export async function postSubmit(payload: SubmitPayload): Promise<SubmitResponse> {

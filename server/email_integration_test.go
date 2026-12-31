@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,8 +74,8 @@ func TestGojaEmailStartupValidation(t *testing.T) {
 		if !errors.As(err, &notFound) {
 			t.Fatalf("expected *email.TemplateNotFoundError, got %T: %v", err, err)
 		}
-		if !slices.Equal(notFound.Missing, []string{"submissionAlert"}) {
-			t.Fatalf("Missing = %v, want [submissionAlert]", notFound.Missing)
+		if !slices.Equal(notFound.Missing, []string{"confirmSubscription", "submissionAlert"}) {
+			t.Fatalf("Missing = %v, want [confirmSubscription submissionAlert]", notFound.Missing)
 		}
 		if !slices.Equal(notFound.Available, []string{"issue", "welcome"}) {
 			t.Fatalf("Available = %v, want [issue welcome]", notFound.Available)
@@ -126,11 +127,12 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 	registerEmailValidation(app, renderer)
 	registerNewsletterEmail(app, nlService)
+	registerAdminNewsletter(app, nlService, nil)
 	registerSubmissions(app, nlService)
 	mux := newTestHandler(t, app)
 
-	// 1. Welcome email via POST /api/subscribe -> real Goja bundle -> fake Resend.
-	subReq := httptest.NewRequest(http.MethodPost, "/api/subscribe", strings.NewReader(`{"email":"Davao.Builder@Example.com"}`))
+	// 1. Double opt-in via POST /api/subscribe -> confirmSubscription -> POST /api/subscribe/confirm -> welcome email.
+	subReq := httptest.NewRequest(http.MethodPost, "/api/subscribe", strings.NewReader(`{"email":"Davao.Builder@Example.com","source":"web:home"}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subReq.RemoteAddr = "198.51.100.10:12345"
 	subRec := httptest.NewRecorder()
@@ -140,10 +142,45 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls := resendMock.Calls()
-	if len(calls) != 2 || calls[0].Path != "/audiences/aud_test_123/contacts" || calls[1].Path != "/emails" {
+	if len(calls) != 1 || calls[0].Path != "/emails" {
 		t.Fatalf("unexpected Resend calls after subscribe: %+v", calls)
 	}
-	welcomeBody := calls[1].Body
+	confirmBody := calls[0].Body
+	if got := confirmBody["subject"]; got != "Confirm your subscription to webDavao Newsletter" {
+		t.Fatalf("confirm subject = %v", got)
+	}
+	confirmHTML, _ := confirmBody["html"].(string)
+	confirmText, _ := confirmBody["text"].(string)
+	assertContainsAll(t, "confirm html", confirmHTML,
+		"davao.builder@example.com",
+		"Confirm my subscription",
+		"48 hours",
+		"Davao City, Philippines",
+		"/subscribe/confirm?token=",
+	)
+	assertContainsNone(t, "confirm text", confirmText, "<html", "<div", "<a ")
+	tokMatch := regexp.MustCompile(`/subscribe/confirm\?token=([A-Za-z0-9_-]+)`).FindStringSubmatch(confirmHTML)
+	if len(tokMatch) != 2 {
+		t.Fatalf("could not extract confirmation token from HTML: %s", confirmHTML)
+	}
+
+	confirmReq := httptest.NewRequest(http.MethodPost, "/api/subscribe/confirm", strings.NewReader(`{"token":"`+tokMatch[1]+`"}`))
+	confirmReq.Header.Set("Content-Type", "application/json")
+	confirmReq.RemoteAddr = "198.51.100.10:12345"
+	confirmRec := httptest.NewRecorder()
+	mux.ServeHTTP(confirmRec, confirmReq)
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirm status = %d, want 200: %s", confirmRec.Code, confirmRec.Body.String())
+	}
+
+	calls = resendMock.Calls()
+	if len(calls) != 3 || calls[1].Path != "/audiences/aud_test_123/contacts" || calls[2].Path != "/emails" {
+		t.Fatalf("unexpected Resend calls after confirm: %+v", calls)
+	}
+	if calls[1].IdempotencyKey == "" {
+		t.Fatal("expected Idempotency-Key on AddAudienceContact")
+	}
+	welcomeBody := calls[2].Body
 	if got := welcomeBody["subject"]; got != "Welcome to webDavao Newsletter" {
 		t.Fatalf("welcome subject = %v, want Welcome to webDavao Newsletter", got)
 	}
@@ -151,11 +188,17 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	welcomeText, _ := welcomeBody["text"].(string)
 	assertContainsAll(t, "welcome html", welcomeHTML,
 		"davao.builder@example.com",
-		"Local-first demos at the Davao Web Meetup (Sample)",
-		"https://webdavao.org/newsletter/issue-01-sample",
+		"Davao City, Philippines",
 		"https://webdavao.org/events",
 		"https://webdavao.org/submit",
 	)
+	assertContainsNone(t, "welcome html excludes sample issue", welcomeHTML,
+		"Local-first demos at the Davao Web Meetup (Sample)",
+		"issue-01-sample",
+	)
+	if got := welcomeBody["reply_to"]; got != "hello@webdavao.org" {
+		t.Fatalf("welcome reply_to = %v, want hello@webdavao.org", got)
+	}
 	assertContainsAll(t, "welcome text", strings.ToLower(welcomeText),
 		"welcome to webdavao newsletter",
 		"davao.builder@example.com",
@@ -194,10 +237,10 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls = resendMock.Calls()
-	if len(calls) != 4 {
-		t.Fatalf("expected 4 total Resend calls after 2 submissions, got %d", len(calls))
+	if len(calls) != 5 {
+		t.Fatalf("expected 5 total Resend calls after confirm + 2 submissions, got %d", len(calls))
 	}
-	projMail := calls[2].Body
+	projMail := calls[3].Body
 	if got := projMail["subject"]; got != "[webDavao] New project submission: Davao Commuter Map" {
 		t.Fatalf("project alert subject = %v", got)
 	}
@@ -216,7 +259,7 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	)
 	assertContainsNone(t, "project alert text", projText, "<html", "<a ")
 
-	ideaMail := calls[3].Body
+	ideaMail := calls[4].Body
 	if got := ideaMail["subject"]; got != "[webDavao] New idea submission: Accessible Forms Workshop" {
 		t.Fatalf("idea alert subject = %v", got)
 	}
@@ -258,7 +301,62 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 		"Davao Jeepney Route Explorer (Sample)",
 	)
 
-	sendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-01-sample/send", map[string]string{
+	// Sample issue preview succeeds, while /send is blocked by preflight (is_sample).
+	sampleSendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-01-sample/send", map[string]string{
+		"Authorization": token,
+	}, http.StatusUnprocessableEntity)
+	assertContainsAll(t, "sample send blocked", sampleSendRec.Body.String(), `"sample_issue"`, "Sample issues cannot be broadcast")
+
+	// Publish a real non-sample issue and verify end-to-end broadcast.
+	issuesCol, err := app.FindCollectionByNameOrId("newsletter_issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsCol, err := app.FindCollectionByNameOrId("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveEv := core.NewRecord(eventsCol)
+	liveEv.Set("slug", "davao-web-live")
+	liveEv.Set("title", "Davao Web Live Meetup")
+	liveEv.Set("summary", "Monthly Davao web engineering meetup.")
+	liveEv.Set("status", "scheduled")
+	liveEv.Set("starts_at", "2027-01-20T18:00:00+08:00")
+	liveEv.Set("time_zone", "Asia/Manila")
+	liveEv.Set("location_type", "physical")
+	liveEv.Set("venue_locality", "Davao City")
+	liveEv.Set("published", true)
+	liveEv.Set("is_sample", false)
+	if err := app.Save(liveEv); err != nil {
+		t.Fatal(err)
+	}
+	liveIssue := core.NewRecord(issuesCol)
+	liveIssue.Set("slug", "issue-02-live")
+	liveIssue.Set("issue_number", 2)
+	liveIssue.Set("title", "Davao Web Dispatch Live")
+	liveIssue.Set("summary", "Real web engineering links and the January meetup in Davao.")
+	liveIssue.Set("status", "published")
+	liveIssue.Set("published_at", "2027-01-10T08:00:00Z")
+	liveIssue.Set("is_sample", false)
+	liveIssue.Set("email_subject", "webDavao #02: Davao Web Dispatch Live")
+	liveIssue.Set("blocks", `{"version":1,"blocks":[{"id":"b1","type":"paragraph","children":[{"type":"text","text":"Welcome to the live issue."}]},{"id":"b2","type":"linkCard","kind":"demo","title":"SQLite in the browser","url":"https://sqlite.org/wasm","note":"Offline SQL queries in a worker."}]}`)
+	if err := app.Save(liveIssue); err != nil {
+		t.Fatal(err)
+	}
+	ieCol, err := app.FindCollectionByNameOrId("issue_events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ie := core.NewRecord(ieCol)
+	ie.Set("issue", liveIssue.Id)
+	ie.Set("event", liveEv.Id)
+	ie.Set("scope", "davao")
+	ie.Set("sort", 0)
+	if err := app.Save(ie); err != nil {
+		t.Fatal(err)
+	}
+
+	sendRec := doRequestWithHeaders(t, mux, http.MethodPost, "/api/admin/newsletter/issue-02-live/send", map[string]string{
 		"Authorization": token,
 	}, http.StatusOK)
 	if !strings.Contains(sendRec.Body.String(), `"broadcastId":"broadcast_123"`) {
@@ -266,26 +364,29 @@ func TestGojaEmailEndToEndWithFakeResend(t *testing.T) {
 	}
 
 	calls = resendMock.Calls()
-	if len(calls) != 6 || calls[4].Path != "/broadcasts" || calls[5].Path != "/broadcasts/broadcast_123/send" {
+	if len(calls) != 7 || calls[5].Path != "/broadcasts" || calls[6].Path != "/broadcasts/broadcast_123/send" {
 		t.Fatalf("unexpected Resend calls after broadcast: %+v", calls)
 	}
-	broadcastBody := calls[4].Body
-	if got := broadcastBody["subject"]; got != "webDavao Newsletter #01: Local-first demos at the Davao Web Meetup (Sample)" {
+	broadcastBody := calls[5].Body
+	if got := broadcastBody["subject"]; got != "webDavao #02: Davao Web Dispatch Live" {
 		t.Fatalf("broadcast subject = %v", got)
+	}
+	if got := broadcastBody["reply_to"]; got != "hello@webdavao.org" {
+		t.Fatalf("broadcast reply_to = %v, want hello@webdavao.org", got)
 	}
 	broadcastHTML, _ := broadcastBody["html"].(string)
 	broadcastText, _ := broadcastBody["text"].(string)
 	assertContainsAll(t, "broadcast html", broadcastHTML,
 		"Read on the web",
 		"{{{RESEND_UNSUBSCRIBE_URL}}}",
-		"https://webdavao.org/newsletter/issue-01-sample",
-		"https://webdavao.org/events/davao-web-meetup-sample/",
-		"SQLite in the browser (Sample)",
-		"Davao Jeepney Route Explorer (Sample)",
+		"https://webdavao.org/newsletter/issue-02-live",
+		"https://webdavao.org/events/davao-web-live/",
+		"SQLite in the browser",
+		"Davao Web Live Meetup",
 	)
 	assertContainsAll(t, "broadcast text", strings.ToLower(broadcastText),
-		"local-first demos at the davao web meetup (sample)",
-		"sqlite in the browser (sample)",
+		"davao web dispatch live",
+		"sqlite in the browser",
 	)
 	assertContainsNone(t, "broadcast text", broadcastText, "<html", "<div", "<a ")
 }

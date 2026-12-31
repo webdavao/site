@@ -170,7 +170,8 @@ function HomePage() {
 
               <p className="text-[0.98rem] leading-[1.6] text-[var(--ink-muted)] max-w-[58ch]">
                 For developers, designers, QAs, students, and enthusiasts in Davao City and the
-                wider region. We host meetups and build nights and publish a weekly newsletter.
+                wider region. We host meetups and build nights and publish a {site.cadenceAdjective}{' '}
+                newsletter.
               </p>
 
               <div className="flex flex-wrap items-center gap-x-5 gap-y-3 pt-1">
@@ -232,11 +233,16 @@ function HomePage() {
           </div>
 
           <p className="text-[var(--ink-muted)] mb-4 max-w-[62ch]">
-            Our weekly newsletter shares links to web demos, articles, and new releases. We also
-            cover projects built in Davao and tech events across the Philippines.
+            Our {site.cadenceAdjective} newsletter shares links to web demos, articles, and new
+            releases. We also cover projects built in Davao and tech events across the Philippines.
           </p>
 
-          <SubscribeWell buttonLabel="Subscribe" />
+          <SubscribeWell
+            buttonLabel="Subscribe"
+            scheduleSentence={site.scheduleSentence}
+            source="web:home"
+            latestIssue={latestIssue && !latestIssue.isSample ? latestIssue : null}
+          />
 
           {latestIssue ? (
             <div className="pt-3.5 pb-1">

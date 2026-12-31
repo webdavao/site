@@ -16,12 +16,46 @@ import (
 // DefaultResendBaseURL is the production Resend API endpoint.
 const DefaultResendBaseURL = "https://api.resend.com"
 
+// EmailRequest captures parameters for sending a single email via Sender.SendEmail.
+type EmailRequest struct {
+	From           string
+	To             string
+	ReplyTo        string
+	Subject        string
+	HTML           string
+	Text           string
+	IdempotencyKey string
+}
+
+// BroadcastRequest captures parameters for creating a broadcast via Sender.CreateBroadcast.
+type BroadcastRequest struct {
+	AudienceID     string
+	From           string
+	ReplyTo        string
+	Subject        string
+	HTML           string
+	Text           string
+	Name           string
+	ScheduledAt    string
+	IdempotencyKey string
+}
+
+// BroadcastStatus summarizes the remote state of a Resend broadcast.
+type BroadcastStatus struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	ScheduledAt string `json:"scheduled_at"`
+	SentAt      string `json:"sent_at"`
+}
+
 // Sender defines the outbound email and audience management port.
 type Sender interface {
-	AddAudienceContact(ctx context.Context, audienceID, email string) (string, error)
-	SendEmail(ctx context.Context, from, to, subject, html, text string) (string, error)
-	CreateBroadcast(ctx context.Context, audienceID, from, subject, html, text, name string) (string, error)
-	SendBroadcast(ctx context.Context, broadcastID string) error
+	AddAudienceContact(ctx context.Context, audienceID, email, idempotencyKey string) (string, error)
+	SendEmail(ctx context.Context, req EmailRequest) (string, error)
+	CreateBroadcast(ctx context.Context, req BroadcastRequest) (string, error)
+	GetBroadcast(ctx context.Context, broadcastID string) (BroadcastStatus, error)
+	SendBroadcast(ctx context.Context, broadcastID, idempotencyKey string) error
 }
 
 // ResendOption customizes a ResendClient instance.
@@ -71,7 +105,7 @@ func NewResendClient(apiKey string, opts ...ResendOption) *ResendClient {
 	return c
 }
 
-func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email string) (string, error) {
+func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email, idempotencyKey string) (string, error) {
 	payload := map[string]any{
 		"email":        email,
 		"unsubscribed": false,
@@ -80,53 +114,75 @@ func (c *ResendClient) AddAudienceContact(ctx context.Context, audienceID, email
 		ID string `json:"id"`
 	}
 	endpoint := fmt.Sprintf("/audiences/%s/contacts", url.PathEscape(audienceID))
-	if err := c.doJSON(ctx, http.MethodPost, endpoint, payload, &res); err != nil {
+	if err := c.doJSONWithKey(ctx, http.MethodPost, endpoint, payload, &res, idempotencyKey); err != nil {
 		return "", err
 	}
 	return res.ID, nil
 }
 
-func (c *ResendClient) SendEmail(ctx context.Context, from, to, subject, html, text string) (string, error) {
+func (c *ResendClient) SendEmail(ctx context.Context, req EmailRequest) (string, error) {
 	payload := map[string]any{
-		"from":    from,
-		"to":      []string{to},
-		"subject": subject,
-		"html":    html,
-		"text":    text,
+		"from":    req.From,
+		"to":      []string{req.To},
+		"subject": req.Subject,
+		"html":    req.HTML,
+		"text":    req.Text,
+	}
+	if replyTo := strings.TrimSpace(req.ReplyTo); replyTo != "" {
+		payload["reply_to"] = replyTo
 	}
 	var res struct {
 		ID string `json:"id"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/emails", payload, &res); err != nil {
+	if err := c.doJSONWithKey(ctx, http.MethodPost, "/emails", payload, &res, req.IdempotencyKey); err != nil {
 		return "", err
 	}
 	return res.ID, nil
 }
 
-func (c *ResendClient) CreateBroadcast(ctx context.Context, audienceID, from, subject, html, text, name string) (string, error) {
+func (c *ResendClient) CreateBroadcast(ctx context.Context, req BroadcastRequest) (string, error) {
 	payload := map[string]any{
-		"audience_id": audienceID,
-		"from":        from,
-		"subject":     subject,
-		"html":        html,
-		"text":        text,
-		"name":        name,
+		"audience_id": req.AudienceID,
+		"from":        req.From,
+		"subject":     req.Subject,
+		"html":        req.HTML,
+		"text":        req.Text,
+		"name":        req.Name,
+	}
+	if replyTo := strings.TrimSpace(req.ReplyTo); replyTo != "" {
+		payload["reply_to"] = replyTo
+	}
+	if scheduledAt := strings.TrimSpace(req.ScheduledAt); scheduledAt != "" {
+		payload["scheduled_at"] = scheduledAt
 	}
 	var res struct {
 		ID string `json:"id"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/broadcasts", payload, &res); err != nil {
+	if err := c.doJSONWithKey(ctx, http.MethodPost, "/broadcasts", payload, &res, req.IdempotencyKey); err != nil {
 		return "", err
 	}
 	return res.ID, nil
 }
 
-func (c *ResendClient) SendBroadcast(ctx context.Context, broadcastID string) error {
+func (c *ResendClient) GetBroadcast(ctx context.Context, broadcastID string) (BroadcastStatus, error) {
+	endpoint := fmt.Sprintf("/broadcasts/%s", url.PathEscape(broadcastID))
+	var status BroadcastStatus
+	if err := c.doJSONWithKey(ctx, http.MethodGet, endpoint, nil, &status, ""); err != nil {
+		return BroadcastStatus{}, err
+	}
+	return status, nil
+}
+
+func (c *ResendClient) SendBroadcast(ctx context.Context, broadcastID, idempotencyKey string) error {
 	endpoint := fmt.Sprintf("/broadcasts/%s/send", url.PathEscape(broadcastID))
-	return c.doJSON(ctx, http.MethodPost, endpoint, map[string]any{}, nil)
+	return c.doJSONWithKey(ctx, http.MethodPost, endpoint, map[string]any{}, nil, idempotencyKey)
 }
 
 func (c *ResendClient) doJSON(ctx context.Context, method, path string, reqBody any, respBody any) error {
+	return c.doJSONWithKey(ctx, method, path, reqBody, respBody, "")
+}
+
+func (c *ResendClient) doJSONWithKey(ctx context.Context, method, path string, reqBody any, respBody any, idempotencyKey string) error {
 	if c == nil || c.APIKey == "" {
 		return errors.New("resend: API key is not configured")
 	}
@@ -151,6 +207,9 @@ func (c *ResendClient) doJSON(ctx context.Context, method, path string, reqBody 
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if key := strings.TrimSpace(idempotencyKey); key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 
 	httpClient := c.HTTPClient
 	if httpClient == nil {

@@ -65,7 +65,7 @@ func TestSiteCacheRoutes(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/?", "/?headOnly=1", "/events/%61", "/events/a%2Fb", "/events/a/b",
-		"/newsletter/issue/edit", "/tools/patterns/", "/submit", "/api/site/home",
+		"/newsletter/issue/edit", "/tools/patterns/", "/submit", "/subscribe/confirm", "/api/site/home", "/api/subscribe/confirm",
 	} {
 		if allow(httptest.NewRequest(http.MethodGet, path, nil)) {
 			t.Errorf("unexpected cache eligibility for GET %s", path)

@@ -1,5 +1,6 @@
-// Package openajang renders OpenAjang 0.1 event documents, RFC 5545 calendars,
-// and Atom event feeds using only the Go standard library.
+// Package openajang produces, discovers, parses, and resolves OpenAjang 0.1 event
+// documents, RFC 5545 calendars, and Atom 1.0 event feeds using only the Go
+// standard library and golang.org/x/net/html.
 package openajang
 
 import (

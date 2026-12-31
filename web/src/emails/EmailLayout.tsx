@@ -19,6 +19,7 @@ export interface EmailLayoutProps {
   origin?: string;
   preview: string;
   title?: string;
+  senderLocation?: string;
   unsubscribeUrl?: string;
   mastheadImageUrl?: string;
   children: ReactNode;
@@ -31,6 +32,7 @@ export function EmailLayout({
   origin = DEFAULT_ORIGIN,
   preview,
   title = 'webDavao',
+  senderLocation,
   unsubscribeUrl,
   mastheadImageUrl,
   children,
@@ -57,7 +59,7 @@ export function EmailLayout({
                       src={mastheadImageUrl}
                       alt="webDavao"
                       width="572"
-                      className="block h-auto w-full max-w-[572px] border-0"
+                      className="block h-auto w-full max-w-[572px] border-0 text-[#16321D] text-[20px] font-bold"
                     />
                   </Link>
                 ) : (
@@ -91,6 +93,7 @@ export function EmailLayout({
                     PWAPilipinas
                   </Link>{' '}
                   Community
+                  {senderLocation?.trim() ? ` · ${senderLocation.trim()}` : ''}
                 </Text>
 
                 {unsubscribeUrl ? (

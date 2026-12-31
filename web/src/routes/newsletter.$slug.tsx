@@ -1,12 +1,14 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { ArrowLeft, Calendar, ExternalLink, MapPin } from 'lucide-react';
+import { IssueBlocks } from '@/components/IssueBlocks';
 import { SecondaryHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SubscribeWell } from '@/components/SubscribeWell';
-import { issueDetailQueryOptions } from '@/lib/api';
-import { extractDomain, formatIssueDate } from '@/lib/dates';
-import { pickKindLabel, scopeLabel, splitParagraphs } from '@/lib/format';
+import { issueDetailQueryOptions, siteInfoQueryOptions } from '@/lib/api';
+import { isSafeHref, isSafeHttpUrl, normalizeIssueDocument } from '@/lib/blocks';
+import { formatIssueDate } from '@/lib/dates';
+import { scopeLabel } from '@/lib/format';
 import { pageHead } from '@/lib/seo';
 
 export const Route = createFileRoute('/newsletter/$slug')({
@@ -39,7 +41,9 @@ export const Route = createFileRoute('/newsletter/$slug')({
 function NewsletterIssuePage() {
   const { slug } = Route.useParams();
   const { data } = useSuspenseQuery(issueDetailQueryOptions(slug));
+  const { data: site } = useSuspenseQuery(siteInfoQueryOptions);
   const { issue, prev, next } = data;
+  const doc = normalizeIssueDocument(issue.document, issue.intro, issue.picks);
 
   return (
     <>
@@ -74,63 +78,11 @@ function NewsletterIssuePage() {
                 </span>
               ) : null}
             </div>
-
-            {issue.intro ? (
-              <div className="grid gap-3 text-[var(--ink-muted)]">
-                {splitParagraphs(issue.intro).map((para, i) => (
-                  <p key={i} className="m-0">
-                    {para}
-                  </p>
-                ))}
-              </div>
-            ) : null}
           </header>
 
-          {issue.picks.length > 0 ? (
-            <section aria-labelledby="picks-heading" className="grid gap-4">
-              <h2 id="picks-heading" className="text-[1.25rem] font-bold">
-                From the web
-              </h2>
-
-              <ul className="list-none p-0 m-0 grid gap-5">
-                {issue.picks.map((pick) => (
-                  <li
-                    key={pick.id}
-                    className="grid gap-1.5 pb-4 border-b border-[var(--border)] last:border-b-0 last:pb-0"
-                  >
-                    <div className="grid gap-1">
-                      <a
-                        href={pick.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-semibold text-[1.02rem] text-[var(--ink)] hover:text-[var(--accent-strong)]"
-                      >
-                        {pick.title}
-                      </a>
-                      <div className="flex flex-wrap items-center gap-x-2 text-[0.8rem] text-[var(--ink-muted)]">
-                        <span className="font-semibold text-[var(--accent-strong)]">
-                          {pickKindLabel(pick.kind)}
-                        </span>
-                        <span>{extractDomain(pick.url)}</span>
-                      </div>
-                    </div>
-
-                    {pick.note ? (
-                      <p className="text-[0.94rem] text-[var(--ink)] m-0">{pick.note}</p>
-                    ) : null}
-
-                    {pick.content ? (
-                      <div className="grid gap-2 text-[0.9rem] text-[var(--ink-muted)]">
-                        {splitParagraphs(pick.content).map((para, i) => (
-                          <p key={i} className="m-0">
-                            {para}
-                          </p>
-                        ))}
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+          {doc.blocks.length > 0 ? (
+            <section className="grid gap-4">
+              <IssueBlocks document={doc} mediaUrls={issue.mediaUrls} />
             </section>
           ) : null}
 
@@ -158,7 +110,7 @@ function NewsletterIssuePage() {
                         >
                           {ev.title}
                         </Link>
-                      ) : ev.url ? (
+                      ) : isSafeHref(ev.url) ? (
                         <a
                           href={ev.url}
                           target="_blank"
@@ -198,6 +150,43 @@ function NewsletterIssuePage() {
                     {ev.note ? (
                       <p className="text-[0.9rem] text-[var(--ink-muted)] m-0">{ev.note}</p>
                     ) : null}
+                    {(() => {
+                      const icsHref = ev.localEventSlug
+                        ? ev.localEventIcsUrl || ''
+                        : isSafeHttpUrl(ev.icsUrl)
+                          ? ev.icsUrl!
+                          : '';
+                      const openAjangHref = ev.localEventSlug
+                        ? ev.localEventOpenAjangUrl || ''
+                        : isSafeHttpUrl(ev.openajangUrl)
+                          ? ev.openajangUrl!
+                          : '';
+                      if (!icsHref && !openAjangHref) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.82rem] pt-0.5">
+                          {icsHref ? (
+                            <a
+                              href={icsHref}
+                              target={ev.localEventSlug ? undefined : '_blank'}
+                              rel={ev.localEventSlug ? undefined : 'noreferrer'}
+                              className="text-[var(--accent-strong)] underline hover:text-[var(--ink)]"
+                            >
+                              Add to calendar
+                            </a>
+                          ) : null}
+                          {openAjangHref ? (
+                            <a
+                              href={openAjangHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[var(--accent-strong)] underline hover:text-[var(--ink)]"
+                            >
+                              OpenAjang JSON
+                            </a>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
                     {ev.posterUrl ? (
                       <img
                         src={ev.posterUrl}
@@ -228,15 +217,21 @@ function NewsletterIssuePage() {
                     className="bg-[var(--surface)] border border-[var(--border)] rounded-[0.75rem] p-4 grid gap-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <a
-                        href={project.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-bold text-[1.04rem] text-[var(--ink)] hover:text-[var(--accent-strong)] inline-flex items-center gap-1"
-                      >
-                        {project.name}
-                        <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
-                      </a>
+                      {isSafeHref(project.url) ? (
+                        <a
+                          href={project.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-bold text-[1.04rem] text-[var(--ink)] hover:text-[var(--accent-strong)] inline-flex items-center gap-1"
+                        >
+                          {project.name}
+                          <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <span className="font-bold text-[1.04rem] text-[var(--ink)]">
+                          {project.name}
+                        </span>
+                      )}
                       {project.isSample ? (
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[0.72rem] font-semibold bg-[var(--secondary)] text-[var(--ink-muted)] border border-[var(--border)]">
                           Sample
@@ -255,10 +250,12 @@ function NewsletterIssuePage() {
                     ) : null}
 
                     <div className="flex flex-wrap gap-4 text-[0.85rem]">
-                      <a href={project.url} target="_blank" rel="noreferrer">
-                        Visit project
-                      </a>
-                      {project.repoUrl ? (
+                      {isSafeHref(project.url) ? (
+                        <a href={project.url} target="_blank" rel="noreferrer">
+                          Visit project
+                        </a>
+                      ) : null}
+                      {isSafeHref(project.repoUrl) ? (
                         <a href={project.repoUrl} target="_blank" rel="noreferrer">
                           Source code
                         </a>
@@ -296,9 +293,15 @@ function NewsletterIssuePage() {
         <section className="grid gap-3 pt-2">
           <h2 className="text-[1.1rem] font-bold">Subscribe to the newsletter</h2>
           <p className="m-0 text-[0.94rem] text-[var(--ink-muted)]">
-            A weekly roundup of web picks, Davao tech events, and projects built here.
+            A {site.cadenceAdjective} roundup of web picks, Davao tech events, and projects built
+            here.
           </p>
-          <SubscribeWell buttonLabel="Get the next issue" />
+          <SubscribeWell
+            buttonLabel="Get the next issue"
+            scheduleSentence={site.scheduleSentence}
+            source="web:issue"
+            latestIssue={issue.isSample ? null : issue}
+          />
         </section>
       </main>
 

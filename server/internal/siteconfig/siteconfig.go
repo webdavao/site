@@ -10,17 +10,22 @@ import (
 )
 
 const (
-	DefaultOrigin     = "https://webdavao.org"
-	BrandName         = "webDavao"
-	NewsletterName    = "webDavao Newsletter"
-	ICSProdID         = "-//webDavao//webdavao.org//EN"
-	DefaultResendFrom = "webDavao Newsletter <newsletter@webdavao.org>"
+	DefaultOrigin           = "https://webdavao.org"
+	BrandName               = "webDavao"
+	NewsletterName          = "webDavao Newsletter"
+	ICSProdID               = "-//webDavao//webdavao.org//EN"
+	DefaultResendFrom       = "webDavao Newsletter <newsletter@webdavao.org>"
+	DefaultCadenceAdjective = "weekly"
+	DefaultScheduleSentence = "We send one email a week."
+	DefaultSenderLocation   = "Davao City, Philippines"
+	DefaultNoticeVersion    = "2026-12"
 )
 
 // Config holds runtime environment and organization configuration.
 type Config struct {
 	Origin           string
 	ContactEmail     string
+	ReplyToEmail     string
 	FacebookURL      string
 	StateOfWebURL    string
 	PWAPilipinasURL  string
@@ -28,15 +33,23 @@ type Config struct {
 	ResendAudienceID string
 	ResendFrom       string
 	AdminNotifyEmail string
+	CadenceAdjective string
+	ScheduleSentence string
+	SenderLocation   string
+	NoticeVersion    string
 }
 
 // SiteInfo is the public subset of Config exposed to the web frontend.
 type SiteInfo struct {
-	Origin          string `json:"origin"`
-	ContactEmail    string `json:"contactEmail"`
-	FacebookURL     string `json:"facebookUrl"`
-	StateOfWebURL   string `json:"stateOfWebUrl"`
-	PWAPilipinasURL string `json:"pwaPilipinasUrl"`
+	Origin           string `json:"origin"`
+	ContactEmail     string `json:"contactEmail"`
+	FacebookURL      string `json:"facebookUrl"`
+	StateOfWebURL    string `json:"stateOfWebUrl"`
+	PWAPilipinasURL  string `json:"pwaPilipinasUrl"`
+	CadenceAdjective string `json:"cadenceAdjective"`
+	ScheduleSentence string `json:"scheduleSentence"`
+	SenderLocation   string `json:"senderLocation"`
+	NoticeVersion    string `json:"noticeVersion"`
 }
 
 func envOr(key, fallback string) string {
@@ -106,12 +119,13 @@ func AbsoluteURL(origin, path string) string {
 	return base + path
 }
 
-// Load reads environment configuration and resolves the canonical origin from app.
+// Load reads environment configuration, site_settings singleton overrides, and resolves the canonical origin from app.
 func Load(app core.App) Config {
 	contactEmail := envOr("CONTACT_EMAIL", "hello@webdavao.org")
-	return Config{
+	cfg := Config{
 		Origin:           CanonicalOrigin(app),
 		ContactEmail:     contactEmail,
+		ReplyToEmail:     envOr("REPLY_TO_EMAIL", contactEmail),
 		FacebookURL:      envOr("FACEBOOK_URL", "https://www.facebook.com/webdavao"),
 		StateOfWebURL:    envOr("STATE_OF_WEB_URL", "https://state.webdavao.org"),
 		PWAPilipinasURL:  envOr("PWA_PILIPINAS_URL", "https://pwapilipinas.org"),
@@ -119,5 +133,40 @@ func Load(app core.App) Config {
 		ResendAudienceID: strings.TrimSpace(os.Getenv("RESEND_AUDIENCE_ID")),
 		ResendFrom:       envOr("RESEND_FROM", DefaultResendFrom),
 		AdminNotifyEmail: envOr("ADMIN_NOTIFY_EMAIL", contactEmail),
+		CadenceAdjective: DefaultCadenceAdjective,
+		ScheduleSentence: DefaultScheduleSentence,
+		SenderLocation:   DefaultSenderLocation,
+		NoticeVersion:    DefaultNoticeVersion,
 	}
+
+	if rec := loadSiteSettingsRecord(app); rec != nil {
+		if v := strings.TrimSpace(rec.GetString("cadence_adjective")); v != "" {
+			cfg.CadenceAdjective = v
+		}
+		if v := strings.TrimSpace(rec.GetString("schedule_sentence")); v != "" {
+			cfg.ScheduleSentence = v
+		}
+		if v := strings.TrimSpace(rec.GetString("sender_location")); v != "" {
+			cfg.SenderLocation = v
+		}
+		if v := strings.TrimSpace(rec.GetString("reply_to_email")); v != "" {
+			cfg.ReplyToEmail = v
+		}
+		if v := strings.TrimSpace(rec.GetString("notice_version")); v != "" {
+			cfg.NoticeVersion = v
+		}
+	}
+
+	return cfg
+}
+
+func loadSiteSettingsRecord(app core.App) *core.Record {
+	if app == nil || app.DB() == nil {
+		return nil
+	}
+	var records []*core.Record
+	if err := app.RecordQuery("site_settings").Limit(1).All(&records); err != nil || len(records) == 0 {
+		return nil
+	}
+	return records[0]
 }
