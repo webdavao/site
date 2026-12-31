@@ -16,7 +16,7 @@ export const Route = createFileRoute('/admin/')({
 });
 
 function AdminOverviewPage() {
-  const { issues, issuesLoading, issuesError, setSyncBadge } = useAdminWorkspace();
+  const { auth, issues, issuesLoading, issuesError, setSyncBadge } = useAdminWorkspace();
   const [newSubmissionsCount, setNewSubmissionsCount] = useState<number | null>(null);
   const [submissionsError, setSubmissionsError] = useState<string | null>(null);
   const [syncCounts, setSyncCounts] = useState<AdminSyncHealthResponse['counts'] | null>(null);
@@ -88,6 +88,22 @@ function AdminOverviewPage() {
           Manage the newsletter, incoming submissions, subscribers, and site settings.
         </p>
       </div>
+
+      {!auth.resendConfigured || !auth.audienceConfigured ? (
+        <div
+          role="status"
+          className="rounded-[0.65rem] border border-[var(--gold-warm)] bg-[var(--surface)] px-4 py-2.5 text-[0.86rem] text-[var(--ink)]"
+        >
+          Email delivery is not fully configured:{' '}
+          {[
+            !auth.resendConfigured ? 'RESEND_API_KEY' : null,
+            !auth.audienceConfigured ? 'RESEND_AUDIENCE_ID' : null,
+          ]
+            .filter(Boolean)
+            .join(' and ')}{' '}
+          missing. Broadcast sending and audience sync retries are unavailable until set.
+        </div>
+      ) : null}
 
       {issuesError ? (
         <div

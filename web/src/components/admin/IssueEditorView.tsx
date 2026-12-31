@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useBlocker } from '@tanstack/react-router';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   Mail,
@@ -181,9 +184,46 @@ export function IssueEditorView({
 
   const [reconciling, setReconciling] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [leavingSaveBusy, setLeavingSaveBusy] = useState(false);
 
   const previewTimerRef = useRef<number | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
+  const dirtyRef = useRef(false);
+  const bypassBlockerRef = useRef(false);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    dirtyRef.current = dirty;
+    if (!dirty) {
+      bypassBlockerRef.current = false;
+    }
+  }, [dirty]);
+
+  // Native beforeunload guard when there are unsaved changes
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (bypassBlockerRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
+
+  // In-app TanStack Router navigation guard (top-nav, Issues back button, browser back)
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirtyRef.current && !bypassBlockerRef.current,
+    enableBeforeUnload: false,
+    withResolver: true,
+  });
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const cancelOpenAjangImport = useCallback(() => {
     if (importAbortRef.current) {
@@ -287,9 +327,16 @@ export function IssueEditorView({
     try {
       const patch = buildPatchFromState(meta, events, featuredIds, blocks);
       const updated = await adminApi.patchIssue(issue.id, patch);
+      dirtyRef.current = false;
       applyIssuePayload(updated);
       setLastSavedAt(new Date());
-      setSaveNotice('Saved draft');
+      const saveLabel =
+        updated.sendState === 'sent' || updated.sendState === 'scheduled'
+          ? 'Saved web changes'
+          : updated.status === 'published'
+            ? 'Saved changes'
+            : 'Saved draft';
+      setSaveNotice(saveLabel);
       onIssueUpdated();
       void refreshPreview(updated.id);
       return updated;
@@ -298,6 +345,59 @@ export function IssueEditorView({
       return null;
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCopyLiveLink = async () => {
+    if (!meta) return;
+    const url = `${window.location.origin}/newsletter/${encodeURIComponent(meta.slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setSaveNotice(`Live link: ${url}`);
+    }
+  };
+
+  const jumpToBlocker = (code: string, blockId?: string) => {
+    setSendDialogOpen(false);
+    setNarrowPane('edit');
+
+    const focusLater = (selector: string) => {
+      window.setTimeout(() => {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const focusable = el.matches('input, select, textarea, button')
+          ? el
+          : el.querySelector<HTMLElement>('input, select, textarea, button');
+        focusable?.focus({ preventScroll: true });
+      }, 60);
+    };
+
+    if (code === 'empty_title') {
+      setMetaOpen(true);
+      focusLater('#meta-title');
+    } else if (code === 'empty_summary') {
+      setMetaOpen(true);
+      focusLater('#meta-summary');
+    } else if (code === 'not_published') {
+      setMetaOpen(true);
+      focusLater('#meta-status');
+    } else if (code === 'sample_issue') {
+      setMetaOpen(true);
+      focusLater('#meta-sample');
+    } else if (code === 'missing_image_alt' && blockId) {
+      focusLater(`#img-alt-${CSS.escape(blockId)}`);
+    } else if (code === 'invalid_block_url' && blockId) {
+      const lcUrl = document.querySelector(`#lc-url-${CSS.escape(blockId)}`);
+      focusLater(lcUrl ? `#lc-url-${CSS.escape(blockId)}` : `#block-${CSS.escape(blockId)}`);
+    } else if (code === 'invalid_event_url') {
+      focusLater('#issue-events-section');
+    } else if (code === 'invalid_project_url') {
+      focusLater('#issue-projects-section');
     }
   };
 
@@ -569,15 +669,16 @@ export function IssueEditorView({
   };
 
   useEffect(() => {
-    if (!testDialogOpen && !sendDialogOpen) return;
+    if (!testDialogOpen && !sendDialogOpen && blocker.status !== 'blocked') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (testDialogOpen) setTestDialogOpen(false);
       if (sendDialogOpen) setSendDialogOpen(false);
+      if (blocker.status === 'blocked') blocker.reset();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [testDialogOpen, sendDialogOpen]);
+  }, [testDialogOpen, sendDialogOpen, blocker]);
 
   const webDoc: IssueDocument = useMemo(
     () => ({ version: 1, blocks }),
@@ -669,6 +770,28 @@ export function IssueEditorView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {meta.status === 'published' ? (
+            <>
+              <button
+                type="button"
+                className={BTN_SECONDARY}
+                onClick={() => void handleCopyLiveLink()}
+              >
+                {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                {copiedLink ? 'Copied' : 'Copy link'}
+              </button>
+              <a
+                href={`/newsletter/${encodeURIComponent(meta.slug)}`}
+                target="_blank"
+                rel="noreferrer"
+                className={`${BTN_SECONDARY} no-underline`}
+              >
+                <ExternalLink size={14} />
+                View live
+              </a>
+            </>
+          ) : null}
+
           <button
             type="button"
             className={BTN_SECONDARY}
@@ -676,7 +799,13 @@ export function IssueEditorView({
             onClick={() => void handleSave()}
           >
             <Save size={14} />
-            {saving ? 'Saving…' : 'Save draft'}
+            {saving
+              ? 'Saving…'
+              : issue.sendState === 'sent' || issue.sendState === 'scheduled'
+                ? 'Save web changes'
+                : meta.status === 'published'
+                  ? 'Save changes'
+                  : 'Save draft'}
           </button>
 
           <button
@@ -706,7 +835,7 @@ export function IssueEditorView({
             <button
               type="button"
               className={BTN_PRIMARY}
-              disabled={issue.sendState === 'sent'}
+              disabled={issue.sendState === 'sent' || issue.sendState === 'scheduled'}
               onClick={() => void openSendDialog()}
             >
               <Send size={14} />
@@ -715,6 +844,44 @@ export function IssueEditorView({
           )}
         </div>
       </div>
+
+      {issue.sendState === 'scheduled' ? (
+        <div
+          role="status"
+          className="rounded-[0.6rem] border border-[var(--gold-warm)] bg-[var(--secondary)] px-3.5 py-2.5 text-[0.86rem] text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            <strong>Scheduled broadcast:</strong> queued for{' '}
+            <span className="tabular-nums font-semibold">
+              {formatShortTimestamp(issue.scheduledFor)} PHT
+            </span>
+            {issue.scheduledFor ? (
+              <span className="text-[var(--ink-muted)] tabular-nums">
+                {' '}
+                ({new Date(issue.scheduledFor).toISOString().replace('T', ' ').slice(0, 16)} UTC)
+              </span>
+            ) : null}
+            . Sending is locked while this broadcast is scheduled; edits here only update the web archive.
+          </span>
+        </div>
+      ) : issue.sendState === 'sent' ? (
+        <div
+          role="status"
+          className="rounded-[0.6rem] border border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2.5 text-[0.86rem] text-[var(--ink-muted)]"
+        >
+          <strong className="text-[var(--ink)]">Already sent</strong>
+          {issue.sentAt ? (
+            <>
+              {' '}
+              on{' '}
+              <span className="tabular-nums font-medium text-[var(--ink)]">
+                {formatShortTimestamp(issue.sentAt)} PHT
+              </span>
+            </>
+          ) : null}
+          . Saving edits updates the web archive only and does not modify the delivered email.
+        </div>
+      ) : null}
 
       {saveError ? (
         <div
@@ -910,6 +1077,7 @@ export function IssueEditorView({
 
                 <label className="inline-flex items-center gap-2 text-[0.86rem] font-semibold text-[var(--ink)] cursor-pointer pt-1">
                   <input
+                    id="meta-sample"
                     type="checkbox"
                     checked={meta.isSample}
                     onChange={(e) => {
@@ -939,7 +1107,10 @@ export function IssueEditorView({
           </section>
 
           {/* Tech Events section */}
-          <section className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0">
+          <section
+            id="issue-events-section"
+            className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0"
+          >
             <h2 className="m-0 text-[1.15rem] font-bold">Tech events</h2>
 
             {/* Import from OpenAjang */}
@@ -1319,7 +1490,10 @@ export function IssueEditorView({
           </section>
 
           {/* Built in Davao section */}
-          <section className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0">
+          <section
+            id="issue-projects-section"
+            className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0"
+          >
             <h2 className="m-0 text-[1.15rem] font-bold">Built in Davao</h2>
 
             <div className="flex flex-wrap gap-2 min-w-0">
@@ -1335,7 +1509,7 @@ export function IssueEditorView({
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
-                      {p.isSample ? ' (Sample)' : ''}
+                      {p.isSample && !/\(sample\)/i.test(p.name) ? ' (Sample)' : ''}
                     </option>
                   ))}
               </select>
@@ -1695,6 +1869,18 @@ export function IssueEditorView({
               </button>
             </div>
 
+            <div className="rounded-[0.55rem] border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-[0.84rem]">
+              <span className="font-semibold text-[var(--ink)]">Subject: </span>
+              <span className="text-[var(--ink)]">
+                {preview?.subject ||
+                  meta.emailSubject.trim() ||
+                  `webDavao Newsletter #${String(Number(meta.issueNumber) || 0).padStart(2, '0')}: ${meta.title}`}
+              </span>
+              {!meta.emailSubject.trim() ? (
+                <span className="text-[var(--ink-muted)]"> (default)</span>
+              ) : null}
+            </div>
+
             {!resendConfigured || !audienceConfigured ? (
               <div className="rounded-[0.55rem] border border-[var(--danger)] px-3 py-2 text-[0.84rem] text-[var(--danger)]">
                 RESEND_API_KEY and RESEND_AUDIENCE_ID must both be configured before broadcasting.
@@ -1709,9 +1895,32 @@ export function IssueEditorView({
                   Blockers ({blockers.length}) — must fix before sending
                 </p>
                 <ul className="m-0 pl-5 text-[0.84rem] text-[var(--danger)] grid gap-1">
-                  {blockers.map((b, i) => (
-                    <li key={`${b.code}-${i}`}>{b.message}</li>
-                  ))}
+                  {blockers.map((b, i) => {
+                    const jumpable =
+                      b.code === 'empty_title' ||
+                      b.code === 'empty_summary' ||
+                      b.code === 'not_published' ||
+                      b.code === 'sample_issue' ||
+                      b.code === 'invalid_event_url' ||
+                      b.code === 'invalid_project_url' ||
+                      ((b.code === 'missing_image_alt' || b.code === 'invalid_block_url') &&
+                        Boolean(b.blockId));
+                    return (
+                      <li key={`${b.code}-${i}`}>
+                        {jumpable ? (
+                          <button
+                            type="button"
+                            onClick={() => jumpToBlocker(b.code, b.blockId)}
+                            className="bg-transparent border-0 p-0 text-left text-[var(--danger)] underline underline-offset-[3px] cursor-pointer font-medium"
+                          >
+                            {b.message}
+                          </button>
+                        ) : (
+                          b.message
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ) : (
@@ -1767,14 +1976,45 @@ export function IssueEditorView({
                 </label>
               </div>
               {sendMode === 'schedule' ? (
-                <input
-                  type="datetime-local"
-                  required
-                  aria-label="Scheduled date and time in Asia/Manila"
-                  className={`${INPUT_CLS} tabular-nums`}
-                  value={scheduleManila}
-                  onChange={(e) => setScheduleManila(e.target.value)}
-                />
+                <div className="grid gap-1.5">
+                  <input
+                    type="datetime-local"
+                    required
+                    aria-label="Scheduled date and time in Asia/Manila"
+                    className={`${INPUT_CLS} tabular-nums`}
+                    value={scheduleManila}
+                    onChange={(e) => setScheduleManila(e.target.value)}
+                  />
+                  {(() => {
+                    const utcIso = manilaLocalToUtcIso(scheduleManila);
+                    if (!scheduleManila) {
+                      return (
+                        <p className="m-0 text-[0.78rem] text-[var(--ink-muted)]">
+                          Entered in Asia/Manila (UTC+8). Resend requires a time at least 1 minute in the future.
+                        </p>
+                      );
+                    }
+                    if (!utcIso) {
+                      return (
+                        <p className="m-0 text-[0.78rem] text-[var(--danger)]">
+                          Enter a valid date and time.
+                        </p>
+                      );
+                    }
+                    const tooSoon = new Date(utcIso).getTime() <= Date.now() + 60_000;
+                    return (
+                      <p
+                        className={`m-0 text-[0.78rem] tabular-nums ${
+                          tooSoon ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {formatShortTimestamp(utcIso)} PHT →{' '}
+                        {utcIso.replace('T', ' ').slice(0, 16)} UTC
+                        {tooSoon ? ' · must be at least 1 minute in the future.' : ' · ready.'}
+                      </p>
+                    );
+                  })()}
+                </div>
               ) : null}
             </fieldset>
 
@@ -1828,6 +2068,78 @@ export function IssueEditorView({
               </button>
             </div>
           </form>
+        </div>
+      ) : null}
+
+      {/* Unsaved changes navigation confirmation dialog */}
+      {blocker.status === 'blocked' ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-changes-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) blocker.reset();
+          }}
+        >
+          <div className="w-full max-w-[28rem] rounded-[0.85rem] border border-[var(--border)] bg-[var(--bg)] p-5 grid gap-4">
+            <div className="grid gap-1">
+              <h2 id="unsaved-changes-title" className="m-0 text-[1.2rem] font-bold">
+                Unsaved changes
+              </h2>
+              <p className="m-0 text-[0.88rem] text-[var(--ink-muted)]">
+                You have unsaved edits in this issue. Save them before leaving, discard them, or stay on this page.
+              </p>
+            </div>
+
+            {saveError ? (
+              <p role="alert" className="m-0 text-[0.84rem] text-[var(--danger)]">
+                {saveError}
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                className={BTN_SECONDARY}
+                disabled={leavingSaveBusy}
+                onClick={() => blocker.reset()}
+              >
+                Stay
+              </button>
+              <button
+                type="button"
+                className={BTN_DANGER}
+                disabled={leavingSaveBusy}
+                onClick={() => {
+                  bypassBlockerRef.current = true;
+                  dirtyRef.current = false;
+                  setDirty(false);
+                  blocker.proceed();
+                }}
+              >
+                Discard changes
+              </button>
+              <button
+                type="button"
+                className={BTN_PRIMARY}
+                disabled={leavingSaveBusy}
+                onClick={async () => {
+                  setLeavingSaveBusy(true);
+                  const saved = await handleSave();
+                  setLeavingSaveBusy(false);
+                  if (saved) {
+                    bypassBlockerRef.current = true;
+                    dirtyRef.current = false;
+                    blocker.proceed();
+                  }
+                }}
+              >
+                <Save size={14} />
+                {leavingSaveBusy ? 'Saving…' : 'Save & leave'}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>
