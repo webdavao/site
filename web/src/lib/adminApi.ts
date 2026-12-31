@@ -236,6 +236,48 @@ export interface OpenAjangDraftEvent {
   note: string;
   openajangUrl: string;
   icsUrl?: string;
+  status?: string;
+  statusNote?: string;
+  registrationUrl?: string;
+  imageUrl?: string;
+  tags?: string[];
+}
+
+export interface OpenAjangFeedEntry {
+  id: string;
+  title: string;
+  eventUrl?: string;
+  documentUrl?: string;
+  updatedAt?: string;
+  summary?: string;
+}
+
+export interface OpenAjangDiscoveredFeed {
+  title: string;
+  url: string;
+  entries: OpenAjangFeedEntry[];
+}
+
+export interface OpenAjangFeedLink {
+  title?: string;
+  url: string;
+}
+
+export interface OpenAjangProvenance {
+  suppliedUrl: string;
+  finalUrl: string;
+  documentUrl?: string;
+  sourceHost: string;
+  redirectChain?: string[];
+}
+
+export interface OpenAjangResolveResult {
+  kind: 'event' | 'feed';
+  event?: OpenAjangDraftEvent;
+  feed?: OpenAjangDiscoveredFeed;
+  discoveredFeeds?: OpenAjangFeedLink[];
+  warnings?: string[];
+  provenance: OpenAjangProvenance;
 }
 
 export class AdminApiError extends Error {
@@ -427,7 +469,7 @@ export const adminApi = {
     }),
 
   importOpenAjang: (url: string) =>
-    adminFetch<{ ok: true; event: OpenAjangDraftEvent }>(
+    adminFetch<OpenAjangResolveResult>(
       '/api/admin/newsletter/import-openajang',
       {
         method: 'POST',

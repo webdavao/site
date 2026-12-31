@@ -21,7 +21,7 @@ import (
 	"github.com/webdavao/site/server/internal/catalog"
 	"github.com/webdavao/site/server/internal/issuedoc"
 	"github.com/webdavao/site/server/internal/newsletter"
-	"github.com/webdavao/site/server/internal/openajangimport"
+	"github.com/webdavao/site/server/internal/openajang"
 	"github.com/webdavao/site/server/internal/ratelimit"
 	"github.com/webdavao/site/server/internal/siteconfig"
 )
@@ -163,9 +163,9 @@ type adminSettingsPayload struct {
 	NoticeVersion    string `json:"noticeVersion"`
 }
 
-func registerAdminNewsletter(app core.App, svc *newsletter.Service, importer *openajangimport.Importer) {
-	if importer == nil {
-		importer = openajangimport.NewImporter()
+func registerAdminNewsletter(app core.App, svc *newsletter.Service, resolver *openajang.Resolver) {
+	if resolver == nil {
+		resolver = openajang.NewResolver()
 	}
 	loginLimiter := ratelimit.NewSQLiteLimiter(app)
 
@@ -1109,20 +1109,21 @@ func registerAdminNewsletter(app core.App, svc *newsletter.Service, importer *op
 				return re.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
 			}
 
-			draft, err := importer.Import(re.Request.Context(), body.URL)
+			result, err := resolver.Resolve(re.Request.Context(), body.URL)
 			if err != nil {
 				status := http.StatusBadGateway
-				if errors.Is(err, openajangimport.ErrInvalidURL) ||
-					errors.Is(err, openajangimport.ErrBlockedAddress) ||
-					errors.Is(err, openajangimport.ErrInvalidDocument) {
+				switch {
+				case errors.Is(err, openajang.ErrInvalidURL),
+					errors.Is(err, openajang.ErrBlockedAddress):
 					status = http.StatusBadRequest
+				case errors.Is(err, openajang.ErrAmbiguousDiscovery),
+					errors.Is(err, openajang.ErrInvalidDocument),
+					errors.Is(err, openajang.ErrNoOpenAjangFound):
+					status = http.StatusUnprocessableEntity
 				}
 				return re.JSON(status, map[string]string{"error": err.Error()})
 			}
-			return re.JSON(http.StatusOK, map[string]any{
-				"ok":    true,
-				"event": draft,
-			})
+			return re.JSON(http.StatusOK, result)
 		})
 
 		return se.Next()

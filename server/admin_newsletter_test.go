@@ -16,7 +16,7 @@ import (
 	"github.com/webdavao/site/server/internal/adminauth"
 	"github.com/webdavao/site/server/internal/mail"
 	"github.com/webdavao/site/server/internal/newsletter"
-	"github.com/webdavao/site/server/internal/openajangimport"
+	"github.com/webdavao/site/server/internal/openajang"
 )
 
 func TestAdminNewsletterAPIWorkflow(t *testing.T) {
@@ -28,19 +28,47 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	resendMock := newMockResendServer(t)
 	renderer := &mockEmailRenderer{}
 	nlService := newsletter.NewService(renderer, resendMock.SenderFactory())
+	var openAjangURL string
 	openAjangSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"type": "event",
-			"title": "Davao Rust Night",
-			"url": "https://davaorust.example/night",
-			"starts_at": "2027-02-15T18:00:00+08:00",
-			"time_zone": "Asia/Manila",
-			"location": { "type": "physical", "physical": { "name": "Davao Hub", "address": { "locality": "Davao City" } } },
-			"organizer": { "name": "Davao Rust" }
-		}`))
+		switch r.URL.Path {
+		case "/event.json":
+			w.Header().Set("Content-Type", "application/vnd.openajang+json")
+			_, _ = w.Write([]byte(`{
+				"openajang": "0.1",
+				"type": "event",
+				"title": "Davao Rust Night",
+				"url": "` + openAjangURL + `/event.html",
+				"starts_at": "2027-02-15T18:00:00+08:00",
+				"time_zone": "Asia/Manila",
+				"location": { "type": "physical", "physical": { "name": "Davao Hub", "address": { "locality": "Davao City" } } },
+				"organizer": { "name": "Davao Rust" }
+			}`))
+		case "/event.html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head>
+				<link rel="canonical" href="` + openAjangURL + `/event.html">
+				<link rel="alternate" type="application/vnd.openajang+json" href="/event.json">
+			</head><body>Davao Rust Night</body></html>`))
+		case "/events.atom":
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Davao Events Feed</title>
+  <entry>
+    <id>` + openAjangURL + `/event.html</id>
+    <title>Davao Rust Night</title>
+    <updated>2027-01-15T00:00:00Z</updated>
+    <link rel="alternate" type="application/vnd.openajang+json" href="/event.json"/>
+    <link rel="alternate" type="text/html" href="/event.html"/>
+    <summary>Monthly Rust meetup in Davao.</summary>
+  </entry>
+</feed>`))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer openAjangSrv.Close()
+	openAjangURL = openAjangSrv.URL
 
 	app := newTestApp(t)
 	if err := runSeed(app, false); err != nil {
@@ -60,7 +88,7 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	registerSEO(app)
 	registerEmailMedia(app)
 	registerNewsletterEmail(app, nlService)
-	registerAdminNewsletter(app, nlService, &openajangimport.Importer{AllowHTTP: true})
+	registerAdminNewsletter(app, nlService, &openajang.Resolver{AllowHTTP: true})
 	mux := newTestHandler(t, app)
 
 	// 1. robots.txt disallows /admin (exact and subpaths).
@@ -186,10 +214,18 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 		t.Fatalf("delete in-use media = %d, want 409: %s", delBlocked.Code, delBlocked.Body.String())
 	}
 
-	// 8. Import OpenAjang event.
-	importRec := doCookie(http.MethodPost, "/api/admin/newsletter/import-openajang", `{"url":"`+openAjangSrv.URL+`"}`, true)
-	if importRec.Code != http.StatusOK || !strings.Contains(importRec.Body.String(), "Davao Rust Night") {
-		t.Fatalf("import-openajang = %d: %s", importRec.Code, importRec.Body.String())
+	// 8. Import OpenAjang event directly from JSON, from HTML discovery, and from Atom feed.
+	importRec := doCookie(http.MethodPost, "/api/admin/newsletter/import-openajang", `{"url":"`+openAjangSrv.URL+`/event.json"}`, true)
+	if importRec.Code != http.StatusOK || !strings.Contains(importRec.Body.String(), `"kind":"event"`) || !strings.Contains(importRec.Body.String(), "Davao Rust Night") {
+		t.Fatalf("import-openajang json = %d: %s", importRec.Code, importRec.Body.String())
+	}
+	htmlImportRec := doCookie(http.MethodPost, "/api/admin/newsletter/import-openajang", `{"url":"`+openAjangSrv.URL+`/event.html"}`, true)
+	if htmlImportRec.Code != http.StatusOK || !strings.Contains(htmlImportRec.Body.String(), `"kind":"event"`) || !strings.Contains(htmlImportRec.Body.String(), "Davao Rust Night") {
+		t.Fatalf("import-openajang html = %d: %s", htmlImportRec.Code, htmlImportRec.Body.String())
+	}
+	atomImportRec := doCookie(http.MethodPost, "/api/admin/newsletter/import-openajang", `{"url":"`+openAjangSrv.URL+`/events.atom"}`, true)
+	if atomImportRec.Code != http.StatusOK || !strings.Contains(atomImportRec.Body.String(), `"kind":"feed"`) || !strings.Contains(atomImportRec.Body.String(), "Davao Events Feed") {
+		t.Fatalf("import-openajang atom = %d: %s", atomImportRec.Code, atomImportRec.Body.String())
 	}
 
 	// 9. Submission promotion to linkCard.

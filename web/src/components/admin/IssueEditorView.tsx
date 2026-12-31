@@ -25,6 +25,8 @@ import {
   type AdminIssuePayload,
   type AdminIssuePatch,
   type AdminPreviewResponse,
+  type OpenAjangDiscoveredFeed,
+  type OpenAjangFeedLink,
   type PreflightReport,
 } from '@/lib/adminApi';
 import type { IssueBlock, IssueDocument } from '@/lib/blocks';
@@ -147,7 +149,16 @@ export function IssueEditorView({
   const [selectedLocalEventId, setSelectedLocalEventId] = useState('');
   const [openAjangInput, setOpenAjangInput] = useState('');
   const [importingOA, setImportingOA] = useState(false);
+  const [importingFeedUrl, setImportingFeedUrl] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [importedNotice, setImportedNotice] = useState<{
+    title: string;
+    status?: string;
+    registrationUrl?: string;
+  } | null>(null);
+  const [discoveredFeed, setDiscoveredFeed] = useState<OpenAjangDiscoveredFeed | null>(null);
+  const [discoveredFeedLinks, setDiscoveredFeedLinks] = useState<OpenAjangFeedLink[]>([]);
 
   // Featured project picker
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -323,35 +334,66 @@ export function IssueEditorView({
     markDirty();
   };
 
-  const handleImportOpenAjang = async () => {
-    const trimmed = openAjangInput.trim();
+  const importOpenAjangUrl = async (rawUrl: string, fromPicker = false) => {
+    const trimmed = rawUrl.trim();
     if (!trimmed) return;
-    setImportingOA(true);
+    if (fromPicker) {
+      setImportingFeedUrl(trimmed);
+    } else {
+      setImportingOA(true);
+      setDiscoveredFeed(null);
+      setDiscoveredFeedLinks([]);
+    }
     setImportError(null);
+    setImportWarnings([]);
+    setImportedNotice(null);
     try {
       const res = await adminApi.importOpenAjang(trimmed);
-      setEvents((prev) => [
-        ...prev,
-        {
-          title: res.event.title,
-          url: res.event.url,
-          whenLabel: res.event.whenLabel,
-          locationLabel: res.event.locationLabel,
-          scope: res.event.scope,
-          organizer: res.event.organizer,
-          note: res.event.note,
-          openajangUrl: res.event.openajangUrl,
-          icsUrl: res.event.icsUrl,
-        },
-      ]);
-      setOpenAjangInput('');
-      markDirty();
+      if (res.kind === 'feed') {
+        setDiscoveredFeed(res.feed || null);
+        setDiscoveredFeedLinks(res.discoveredFeeds || []);
+        setImportWarnings(res.warnings || []);
+        if (!res.feed?.entries?.length && !(res.discoveredFeeds?.length)) {
+          setImportError('Feed parsed, but no events with links were found.');
+        }
+        return;
+      }
+      if (res.event) {
+        const ev = res.event;
+        setEvents((prev) => [
+          ...prev,
+          {
+            title: ev.title,
+            url: ev.url,
+            whenLabel: ev.whenLabel,
+            locationLabel: ev.locationLabel,
+            scope: ev.scope,
+            organizer: ev.organizer,
+            note: ev.note,
+            openajangUrl: ev.openajangUrl,
+            icsUrl: ev.icsUrl,
+          },
+        ]);
+        setImportWarnings(res.warnings || []);
+        setImportedNotice({
+          title: ev.title,
+          status: ev.status,
+          registrationUrl: ev.registrationUrl,
+        });
+        if (!fromPicker) {
+          setOpenAjangInput('');
+        }
+        markDirty();
+      }
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'OpenAjang import failed.');
     } finally {
       setImportingOA(false);
+      setImportingFeedUrl(null);
     }
   };
+
+  const handleImportOpenAjang = () => importOpenAjangUrl(openAjangInput, false);
 
   const moveEvent = (from: number, to: number) => {
     if (to < 0 || to >= events.length) return;
@@ -865,18 +907,24 @@ export function IssueEditorView({
             <h2 className="m-0 text-[1.15rem] font-bold">Tech events</h2>
 
             {/* Import from OpenAjang */}
-            <div className="rounded-[0.65rem] border border-[var(--border)] bg-[var(--secondary)] p-3 grid gap-2">
+            <div className="rounded-[0.65rem] border border-[var(--border)] bg-[var(--secondary)] p-3 grid gap-2.5">
               <label className={LABEL_CLS} htmlFor="openajang-import-url">
-                Import from OpenAjang JSON URL
+                Import from OpenAjang
               </label>
               <div className="flex flex-wrap sm:flex-nowrap gap-2">
                 <input
                   id="openajang-import-url"
                   type="url"
                   className={INPUT_CLS}
-                  placeholder="https://community.example/events/meetup/event.openajang.json"
+                  placeholder="Paste an event page URL, event.openajang.json, or events.atom feed"
                   value={openAjangInput}
                   onChange={(e) => setOpenAjangInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleImportOpenAjang();
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -888,10 +936,131 @@ export function IssueEditorView({
                   {importingOA ? 'Importing…' : 'Import'}
                 </button>
               </div>
+
               {importError ? (
                 <p role="alert" className="m-0 text-[0.82rem] text-[var(--danger)]">
                   {importError}
                 </p>
+              ) : null}
+
+              {importedNotice ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-2 text-[0.82rem] text-[var(--ink)]"
+                >
+                  <span>
+                    Added <strong>{importedNotice.title}</strong>
+                  </span>
+                  {importedNotice.status === 'cancelled' ? (
+                    <StatusPill tone="danger">Cancelled</StatusPill>
+                  ) : importedNotice.status === 'postponed' ? (
+                    <StatusPill tone="warn">Postponed</StatusPill>
+                  ) : null}
+                  {importedNotice.registrationUrl ? (
+                    <a
+                      href={importedNotice.registrationUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[0.78rem] text-[var(--accent-strong)]"
+                    >
+                      Registration link
+                      <ExternalLink size={11} />
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {importWarnings.length > 0 ? (
+                <ul className="m-0 p-2.5 pl-6 rounded-[0.45rem] border border-[var(--gold-warm)] bg-[var(--surface)] text-[0.8rem] text-[var(--ink)] grid gap-1">
+                  {importWarnings.map((warning, i) => (
+                    <li key={`${warning}-${i}`}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {discoveredFeed && discoveredFeed.entries.length > 0 ? (
+                <div className="rounded-[0.5rem] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+                  <div className="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">
+                    <span className="text-[0.8rem] font-semibold text-[var(--ink)] truncate">
+                      {discoveredFeed.title || 'Discovered Atom feed'} ({discoveredFeed.entries.length})
+                    </span>
+                    <button
+                      type="button"
+                      className={BTN_ICON}
+                      aria-label="Close discovered feed list"
+                      onClick={() => {
+                        setDiscoveredFeed(null);
+                        setDiscoveredFeedLinks([]);
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="divide-y divide-[var(--border)] max-h-[260px] overflow-y-auto">
+                    {discoveredFeed.entries.map((entry, idx) => {
+                      const targetUrl = entry.documentUrl || entry.eventUrl || '';
+                      const isBusy = importingFeedUrl === targetUrl && Boolean(targetUrl);
+                      return (
+                        <button
+                          key={entry.id || `${entry.title}-${idx}`}
+                          type="button"
+                          disabled={!targetUrl || importingFeedUrl !== null}
+                          onClick={() => void importOpenAjangUrl(targetUrl, true)}
+                          className="w-full text-left px-3 py-2.5 bg-transparent border-0 cursor-pointer hover:bg-[var(--secondary)] disabled:opacity-50 disabled:cursor-not-allowed grid gap-0.5 transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[0.86rem] font-semibold text-[var(--ink)] truncate">
+                              {entry.title}
+                            </span>
+                            <span className="text-[0.72rem] text-[var(--ink-muted)] tabular-nums shrink-0">
+                              {isBusy
+                                ? 'Importing…'
+                                : entry.updatedAt
+                                  ? formatShortTimestamp(entry.updatedAt)
+                                  : entry.documentUrl
+                                    ? 'OpenAjang'
+                                    : 'Page'}
+                            </span>
+                          </div>
+                          {entry.summary ? (
+                            <span className="text-[0.78rem] text-[var(--ink-muted)] line-clamp-2">
+                              {entry.summary}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : !discoveredFeed && discoveredFeedLinks.length > 0 ? (
+                <div className="rounded-[0.5rem] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+                  <div className="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">
+                    <span className="text-[0.8rem] font-semibold text-[var(--ink)]">
+                      Discovered feeds ({discoveredFeedLinks.length})
+                    </span>
+                    <button
+                      type="button"
+                      className={BTN_ICON}
+                      aria-label="Close discovered feeds"
+                      onClick={() => setDiscoveredFeedLinks([])}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="divide-y divide-[var(--border)]">
+                    {discoveredFeedLinks.map((fl) => (
+                      <button
+                        key={fl.url}
+                        type="button"
+                        disabled={importingFeedUrl !== null}
+                        onClick={() => void importOpenAjangUrl(fl.url, false)}
+                        className="w-full text-left px-3 py-2 bg-transparent border-0 cursor-pointer hover:bg-[var(--secondary)] disabled:opacity-50 text-[0.82rem] truncate transition-colors"
+                      >
+                        {fl.title || fl.url}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : null}
             </div>
 
