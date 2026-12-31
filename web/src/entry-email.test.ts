@@ -30,6 +30,140 @@ describe('entry-email', () => {
     expect(rendered.text).not.toContain('<');
   });
 
+  it('renders every structured block type cleanly and blocks javascript links', async () => {
+    const rendered = await emails.render('issue', {
+      origin: 'https://webdavao.org',
+      issueNumber: 5,
+      emailSubject: 'Custom Email Subject Override',
+      title: 'Structured Blocks Issue',
+      webUrl: 'https://webdavao.org/newsletter/issue-05',
+      intro: '',
+      unsubscribeUrl: '{{{RESEND_UNSUBSCRIBE_URL}}}',
+      mediaUrls: {
+        'shot.png': 'https://webdavao.org/api/media/email/newsletter_issues/abc/shot.png',
+        'bad.svg': 'https://webdavao.org/api/files/newsletter_issues/abc/bad.svg',
+      },
+      document: {
+        version: 1,
+        blocks: [
+          {
+            id: 'p1',
+            type: 'paragraph',
+            children: [
+              { type: 'text', text: 'Bold', marks: ['bold'] },
+              { type: 'text', text: ' and ' },
+              { type: 'text', text: 'italic', marks: ['italic'] },
+              { type: 'text', text: ' and ' },
+              { type: 'text', text: 'code()', marks: ['code'] },
+              { type: 'text', text: ' with ' },
+              { type: 'link', href: 'https://example.org', children: [{ type: 'text', text: 'safe link' }] },
+              { type: 'text', text: ' and ' },
+              { type: 'link', href: 'javascript:alert(1)', children: [{ type: 'text', text: 'blocked link' }] },
+            ],
+          },
+          { id: 'h2', type: 'heading', level: 2, text: 'Section Heading' },
+          { id: 'h3', type: 'heading', level: 3, text: 'Subheading' },
+          {
+            id: 'lc1',
+            type: 'linkCard',
+            kind: 'launch',
+            title: 'Launched Tool',
+            url: 'https://tool.example.org',
+            note: 'Great new launch.',
+            body: [[{ type: 'text', text: 'Body paragraph inside card.' }]],
+          },
+          {
+            id: 'lc-bad',
+            type: 'linkCard',
+            kind: 'link',
+            title: 'Unsafe Card',
+            url: 'javascript:alert(2)',
+          },
+          {
+            id: 'img1',
+            type: 'image',
+            mediaFile: 'shot.png',
+            alt: 'Screenshot alt text',
+            caption: 'Image caption text',
+          },
+          {
+            id: 'img-svg',
+            type: 'image',
+            mediaFile: 'bad.svg',
+            alt: 'Should not render SVG in email',
+          },
+          {
+            id: 'co1',
+            type: 'callout',
+            tone: 'highlight',
+            title: 'Heads up',
+            children: [{ type: 'text', text: 'Callout body text.' }],
+          },
+          {
+            id: 'ul1',
+            type: 'list',
+            ordered: false,
+            items: [
+              [{ type: 'text', text: 'Bullet one' }],
+              [{ type: 'text', text: 'Bullet two' }],
+            ],
+          },
+          {
+            id: 'ol1',
+            type: 'list',
+            ordered: true,
+            items: [[{ type: 'text', text: 'Numbered one' }]],
+          },
+          { id: 'd1', type: 'divider' },
+        ],
+      },
+      events: [
+        {
+          title: 'Local Event',
+          url: 'https://webdavao.org/events/local/',
+          whenLabel: 'Jan 10, 6:00 PM',
+          locationLabel: 'Davao City',
+          scope: 'davao',
+          localEventSlug: 'local',
+          localEventIcsUrl: 'https://webdavao.org/events/local/event.ics',
+          localEventOpenAjangUrl: 'https://webdavao.org/events/local/event.openajang.json',
+        },
+        {
+          title: 'External Event',
+          url: 'https://partner.example/ev',
+          whenLabel: 'Jan 12',
+          locationLabel: 'Online',
+          scope: 'online',
+          icsUrl: 'https://partner.example/ev.ics',
+          openajangUrl: 'https://partner.example/ev.json',
+        },
+      ],
+    });
+
+    expect(rendered.subject).toBe('Custom Email Subject Override');
+    expect(rendered.html).toContain('Section Heading');
+    expect(rendered.html).toContain('Subheading');
+    expect(rendered.html).toContain('Launched Tool');
+    expect(rendered.html).toContain('tool.example.org');
+    expect(rendered.html).toContain('Body paragraph inside card.');
+    expect(rendered.html).toContain('Screenshot alt text');
+    expect(rendered.html).toContain('Image caption text');
+    expect(rendered.html).toContain('Heads up');
+    expect(rendered.html).toContain('Callout body text.');
+    expect(rendered.html).toContain('Bullet one');
+    expect(rendered.html).toContain('Numbered one');
+    expect(rendered.html).toContain('Add to calendar');
+    expect(rendered.html).toContain('OpenAjang JSON');
+    expect(rendered.html).toMatch(/font-size:\s*20px/i);
+    expect(rendered.html).not.toContain('javascript:');
+    expect(rendered.html).not.toContain('bad.svg');
+    expect(rendered.text).not.toContain('<');
+    expect(rendered.text.toLowerCase()).toContain('section heading');
+    expect(rendered.text).toContain('Launched Tool');
+    expect(rendered.text).toContain('Heads up');
+    expect(rendered.text).toContain('Bullet one');
+  });
+
   it('renders welcome email with subject, latest issue link, cadence copy, location, and clean plain text', async () => {
     const rendered = await emails.render('welcome', WelcomeEmail.PreviewProps);
 

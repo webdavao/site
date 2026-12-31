@@ -59,7 +59,7 @@ export function EmailLayout({
                       src={mastheadImageUrl}
                       alt="webDavao"
                       width="572"
-                      className="block h-auto w-full max-w-[572px] border-0"
+                      className="block h-auto w-full max-w-[572px] border-0 text-[#16321D] text-[20px] font-bold"
                     />
                   </Link>
                 ) : (

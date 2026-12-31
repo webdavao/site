@@ -1,3 +1,5 @@
+import type { IssueDocument } from './blocks';
+
 export interface SiteInfo {
   origin: string;
   contactEmail: string;
@@ -92,6 +94,10 @@ export interface IssueEvent {
   note: string;
   localEventSlug: string;
   posterUrl?: string;
+  openajangUrl?: string;
+  icsUrl?: string;
+  localEventOpenAjangUrl?: string;
+  localEventIcsUrl?: string;
   sort: number;
 }
 
@@ -109,6 +115,11 @@ export interface FeaturedProject {
 
 export interface IssueDetail extends IssueSummary {
   intro: string;
+  document?: IssueDocument;
+  mediaUrls?: Record<string, string>;
+  emailSubject?: string;
+  scheduledFor?: string;
+  sendState?: string;
   picks: IssuePick[];
   events: IssueEvent[];
   featuredProjects: FeaturedProject[];

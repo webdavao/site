@@ -1,12 +1,14 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { ArrowLeft, Calendar, ExternalLink, MapPin } from 'lucide-react';
+import { IssueBlocks } from '@/components/IssueBlocks';
 import { SecondaryHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SubscribeWell } from '@/components/SubscribeWell';
 import { issueDetailQueryOptions, siteInfoQueryOptions } from '@/lib/api';
-import { extractDomain, formatIssueDate } from '@/lib/dates';
-import { pickKindLabel, scopeLabel, splitParagraphs } from '@/lib/format';
+import { isSafeHttpUrl, normalizeIssueDocument } from '@/lib/blocks';
+import { formatIssueDate } from '@/lib/dates';
+import { scopeLabel } from '@/lib/format';
 import { pageHead } from '@/lib/seo';
 
 export const Route = createFileRoute('/newsletter/$slug')({
@@ -41,6 +43,7 @@ function NewsletterIssuePage() {
   const { data } = useSuspenseQuery(issueDetailQueryOptions(slug));
   const { data: site } = useSuspenseQuery(siteInfoQueryOptions);
   const { issue, prev, next } = data;
+  const doc = normalizeIssueDocument(issue.document, issue.intro, issue.picks);
 
   return (
     <>
@@ -75,63 +78,11 @@ function NewsletterIssuePage() {
                 </span>
               ) : null}
             </div>
-
-            {issue.intro ? (
-              <div className="grid gap-3 text-[var(--ink-muted)]">
-                {splitParagraphs(issue.intro).map((para, i) => (
-                  <p key={i} className="m-0">
-                    {para}
-                  </p>
-                ))}
-              </div>
-            ) : null}
           </header>
 
-          {issue.picks.length > 0 ? (
-            <section aria-labelledby="picks-heading" className="grid gap-4">
-              <h2 id="picks-heading" className="text-[1.25rem] font-bold">
-                From the web
-              </h2>
-
-              <ul className="list-none p-0 m-0 grid gap-5">
-                {issue.picks.map((pick) => (
-                  <li
-                    key={pick.id}
-                    className="grid gap-1.5 pb-4 border-b border-[var(--border)] last:border-b-0 last:pb-0"
-                  >
-                    <div className="grid gap-1">
-                      <a
-                        href={pick.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-semibold text-[1.02rem] text-[var(--ink)] hover:text-[var(--accent-strong)]"
-                      >
-                        {pick.title}
-                      </a>
-                      <div className="flex flex-wrap items-center gap-x-2 text-[0.8rem] text-[var(--ink-muted)]">
-                        <span className="font-semibold text-[var(--accent-strong)]">
-                          {pickKindLabel(pick.kind)}
-                        </span>
-                        <span>{extractDomain(pick.url)}</span>
-                      </div>
-                    </div>
-
-                    {pick.note ? (
-                      <p className="text-[0.94rem] text-[var(--ink)] m-0">{pick.note}</p>
-                    ) : null}
-
-                    {pick.content ? (
-                      <div className="grid gap-2 text-[0.9rem] text-[var(--ink-muted)]">
-                        {splitParagraphs(pick.content).map((para, i) => (
-                          <p key={i} className="m-0">
-                            {para}
-                          </p>
-                        ))}
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+          {doc.blocks.length > 0 ? (
+            <section className="grid gap-4">
+              <IssueBlocks document={doc} mediaUrls={issue.mediaUrls} />
             </section>
           ) : null}
 
@@ -199,6 +150,43 @@ function NewsletterIssuePage() {
                     {ev.note ? (
                       <p className="text-[0.9rem] text-[var(--ink-muted)] m-0">{ev.note}</p>
                     ) : null}
+                    {(() => {
+                      const icsHref = ev.localEventSlug
+                        ? ev.localEventIcsUrl || ''
+                        : isSafeHttpUrl(ev.icsUrl)
+                          ? ev.icsUrl!
+                          : '';
+                      const openAjangHref = ev.localEventSlug
+                        ? ev.localEventOpenAjangUrl || ''
+                        : isSafeHttpUrl(ev.openajangUrl)
+                          ? ev.openajangUrl!
+                          : '';
+                      if (!icsHref && !openAjangHref) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.82rem] pt-0.5">
+                          {icsHref ? (
+                            <a
+                              href={icsHref}
+                              target={ev.localEventSlug ? undefined : '_blank'}
+                              rel={ev.localEventSlug ? undefined : 'noreferrer'}
+                              className="text-[var(--accent-strong)] underline hover:text-[var(--ink)]"
+                            >
+                              Add to calendar
+                            </a>
+                          ) : null}
+                          {openAjangHref ? (
+                            <a
+                              href={openAjangHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[var(--accent-strong)] underline hover:text-[var(--ink)]"
+                            >
+                              OpenAjang JSON
+                            </a>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
                     {ev.posterUrl ? (
                       <img
                         src={ev.posterUrl}
