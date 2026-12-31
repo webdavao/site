@@ -141,11 +141,26 @@ export interface EventDetailResponse {
 export interface SubscribePayload {
   email: string;
   website?: string;
+  source?: string;
+  consentSource?: string;
 }
 
 export interface SubscribeResponse {
   ok: true;
   message: string;
+}
+
+export interface ConfirmLatestIssue {
+  issueNumber?: number;
+  slug: string;
+  title: string;
+  url: string;
+}
+
+export interface ConfirmSubscriptionResponse {
+  ok: true;
+  status: string;
+  latestIssue: ConfirmLatestIssue | null;
 }
 
 export type SubmissionKind = 'project' | 'event' | 'idea';

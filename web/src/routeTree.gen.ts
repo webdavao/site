@@ -15,6 +15,7 @@ import { Route as EventsIndexRouteImport } from './routes/events.index'
 import { Route as EventsSlugRouteImport } from './routes/events.$slug'
 import { Route as NewsletterIndexRouteImport } from './routes/newsletter.index'
 import { Route as NewsletterSlugRouteImport } from './routes/newsletter.$slug'
+import { Route as SubscribeConfirmRouteImport } from './routes/subscribe.confirm'
 import { Route as ToolsPatternsRouteImport } from './routes/tools.patterns'
 
 const IndexRoute = IndexRouteImport.update({
@@ -47,6 +48,11 @@ const NewsletterSlugRoute = NewsletterSlugRouteImport.update({
   path: '/newsletter/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SubscribeConfirmRoute = SubscribeConfirmRouteImport.update({
+  id: '/subscribe/confirm',
+  path: '/subscribe/confirm',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ToolsPatternsRoute = ToolsPatternsRouteImport.update({
   id: '/tools/patterns',
   path: '/tools/patterns',
@@ -58,6 +64,7 @@ export interface FileRoutesByFullPath {
   '/submit': typeof SubmitRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
+  '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/tools/patterns': typeof ToolsPatternsRoute
   '/events/': typeof EventsIndexRoute
   '/newsletter/': typeof NewsletterIndexRoute
@@ -67,6 +74,7 @@ export interface FileRoutesByTo {
   '/submit': typeof SubmitRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
+  '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/tools/patterns': typeof ToolsPatternsRoute
   '/events': typeof EventsIndexRoute
   '/newsletter': typeof NewsletterIndexRoute
@@ -77,6 +85,7 @@ export interface FileRoutesById {
   '/submit': typeof SubmitRoute
   '/events/$slug': typeof EventsSlugRoute
   '/newsletter/$slug': typeof NewsletterSlugRoute
+  '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/tools/patterns': typeof ToolsPatternsRoute
   '/events/': typeof EventsIndexRoute
   '/newsletter/': typeof NewsletterIndexRoute
@@ -88,6 +97,7 @@ export interface FileRouteTypes {
     | '/submit'
     | '/events/$slug'
     | '/newsletter/$slug'
+    | '/subscribe/confirm'
     | '/tools/patterns'
     | '/events/'
     | '/newsletter/'
@@ -97,6 +107,7 @@ export interface FileRouteTypes {
     | '/submit'
     | '/events/$slug'
     | '/newsletter/$slug'
+    | '/subscribe/confirm'
     | '/tools/patterns'
     | '/events'
     | '/newsletter'
@@ -106,6 +117,7 @@ export interface FileRouteTypes {
     | '/submit'
     | '/events/$slug'
     | '/newsletter/$slug'
+    | '/subscribe/confirm'
     | '/tools/patterns'
     | '/events/'
     | '/newsletter/'
@@ -116,6 +128,7 @@ export interface RootRouteChildren {
   SubmitRoute: typeof SubmitRoute
   EventsSlugRoute: typeof EventsSlugRoute
   NewsletterSlugRoute: typeof NewsletterSlugRoute
+  SubscribeConfirmRoute: typeof SubscribeConfirmRoute
   ToolsPatternsRoute: typeof ToolsPatternsRoute
   EventsIndexRoute: typeof EventsIndexRoute
   NewsletterIndexRoute: typeof NewsletterIndexRoute
@@ -165,6 +178,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof NewsletterSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/subscribe/confirm': {
+      id: '/subscribe/confirm'
+      path: '/subscribe/confirm'
+      fullPath: '/subscribe/confirm'
+      preLoaderRoute: typeof SubscribeConfirmRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tools/patterns': {
       id: '/tools/patterns'
       path: '/tools/patterns'
@@ -180,6 +200,7 @@ const rootRouteChildren: RootRouteChildren = {
   SubmitRoute: SubmitRoute,
   EventsSlugRoute: EventsSlugRoute,
   NewsletterSlugRoute: NewsletterSlugRoute,
+  SubscribeConfirmRoute: SubscribeConfirmRoute,
   ToolsPatternsRoute: ToolsPatternsRoute,
   EventsIndexRoute: EventsIndexRoute,
   NewsletterIndexRoute: NewsletterIndexRoute,

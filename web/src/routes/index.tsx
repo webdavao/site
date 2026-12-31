@@ -237,7 +237,12 @@ function HomePage() {
             releases. We also cover projects built in Davao and tech events across the Philippines.
           </p>
 
-          <SubscribeWell buttonLabel="Subscribe" scheduleSentence={site.scheduleSentence} />
+          <SubscribeWell
+            buttonLabel="Subscribe"
+            scheduleSentence={site.scheduleSentence}
+            source="web:home"
+            latestIssue={latestIssue && !latestIssue.isSample ? latestIssue : null}
+          />
 
           {latestIssue ? (
             <div className="pt-3.5 pb-1">

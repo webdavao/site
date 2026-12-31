@@ -37,6 +37,7 @@ export const Route = createFileRoute('/newsletter/')({
 function NewsletterArchivePage() {
   const { data } = useSuspenseQuery(issuesQueryOptions);
   const { data: site } = useSuspenseQuery(siteInfoQueryOptions);
+  const latestNonSampleIssue = data.items.find((issue) => !issue.isSample) ?? null;
 
   return (
     <>
@@ -62,7 +63,12 @@ function NewsletterArchivePage() {
           </div>
         </header>
 
-        <SubscribeWell buttonLabel="Subscribe" scheduleSentence={site.scheduleSentence} />
+        <SubscribeWell
+          buttonLabel="Subscribe"
+          scheduleSentence={site.scheduleSentence}
+          source="web:newsletter"
+          latestIssue={latestNonSampleIssue}
+        />
 
         <section aria-labelledby="issues-heading" className="grid gap-4">
           <h2 id="issues-heading" className="text-[1.2rem] font-bold">

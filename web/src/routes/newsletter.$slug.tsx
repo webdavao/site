@@ -303,6 +303,8 @@ function NewsletterIssuePage() {
           <SubscribeWell
             buttonLabel="Get the next issue"
             scheduleSentence={site.scheduleSentence}
+            source="web:issue"
+            latestIssue={issue.isSample ? null : issue}
           />
         </section>
       </main>
