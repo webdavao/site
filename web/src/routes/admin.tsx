@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createFileRoute, Link, Outlet } from '@tanstack/react-router';
 import { ExternalLink, LogOut, Moon, Sun } from 'lucide-react';
 import {
   adminApi,
+  AdminApiError,
   type AdminAuthState,
   type AdminIssueListItem,
 } from '@/lib/adminApi';
@@ -154,28 +155,52 @@ function AdminLayout() {
   const [issuesLoading, setIssuesLoading] = useState(false);
   const [issuesError, setIssuesError] = useState<string | null>(null);
   const [syncBadge, setSyncBadge] = useState<number>(0);
+  const authGenRef = useRef(0);
+
+  const clearSessionState = useCallback(() => {
+    authGenRef.current += 1;
+    setAuth(null);
+    setIssues([]);
+    setIssuesLoading(false);
+    setIssuesError(null);
+    setSyncBadge(0);
+  }, []);
 
   const loadIssues = useCallback(async () => {
+    const gen = authGenRef.current;
     setIssuesLoading(true);
     setIssuesError(null);
     try {
       const res = await adminApi.listIssues();
+      if (authGenRef.current !== gen) return;
       setIssues(res.items);
     } catch (err) {
+      if (authGenRef.current !== gen) return;
+      if (err instanceof AdminApiError && err.status === 401) {
+        clearSessionState();
+        return;
+      }
       setIssuesError(err instanceof Error ? err.message : 'Failed to load issues.');
     } finally {
-      setIssuesLoading(false);
+      if (authGenRef.current === gen) {
+        setIssuesLoading(false);
+      }
     }
-  }, []);
+  }, [clearSessionState]);
 
   const loadSyncBadge = useCallback(async () => {
+    const gen = authGenRef.current;
     try {
       const res = await adminApi.getSyncHealth();
+      if (authGenRef.current !== gen) return;
       setSyncBadge((res.counts.pending_sync || 0) + (res.counts.sync_failed || 0));
-    } catch {
-      // non-fatal badge lookup
+    } catch (err) {
+      if (authGenRef.current !== gen) return;
+      if (err instanceof AdminApiError && err.status === 401) {
+        clearSessionState();
+      }
     }
-  }, []);
+  }, [clearSessionState]);
 
   useEffect(() => {
     adminApi
@@ -201,12 +226,9 @@ function AdminLayout() {
     try {
       await adminApi.logout();
     } finally {
-      setAuth(null);
-      setIssues([]);
-      setIssuesError(null);
-      setSyncBadge(0);
+      clearSessionState();
     }
-  }, []);
+  }, [clearSessionState]);
 
   const contextValue = useMemo<AdminWorkspaceContextValue | null>(() => {
     if (!auth) return null;

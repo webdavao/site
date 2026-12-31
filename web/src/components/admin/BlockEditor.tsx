@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -123,10 +123,13 @@ function InlineRichTextarea({
   onChange: (next: string) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
+  const textareaId = useId();
   return (
     <div className="grid gap-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className={LABEL_CLS}>{label}</span>
+        <label className={LABEL_CLS} htmlFor={textareaId}>
+          {label}
+        </label>
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -169,6 +172,7 @@ function InlineRichTextarea({
         </div>
       </div>
       <textarea
+        id={textareaId}
         ref={ref}
         rows={rows}
         value={value}

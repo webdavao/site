@@ -13,7 +13,7 @@ export const Route = createFileRoute('/admin/submissions')({
 });
 
 function AdminSubmissionsPage() {
-  const { issues } = useAdminWorkspace();
+  const { issues, loadIssues } = useAdminWorkspace();
   const navigate = Route.useNavigate();
 
   return (
@@ -21,6 +21,9 @@ function AdminSubmissionsPage() {
       issues={issues}
       onOpenIssue={(id) => {
         void navigate({ to: '/admin/newsletter', search: { issue: id } });
+      }}
+      onPromoted={() => {
+        void loadIssues();
       }}
     />
   );

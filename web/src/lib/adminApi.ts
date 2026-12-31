@@ -468,12 +468,13 @@ export const adminApi = {
       body: JSON.stringify(settings),
     }),
 
-  importOpenAjang: (url: string) =>
+  importOpenAjang: (url: string, signal?: AbortSignal) =>
     adminFetch<OpenAjangResolveResult>(
       '/api/admin/newsletter/import-openajang',
       {
         method: 'POST',
         body: JSON.stringify({ url }),
+        signal,
       },
     ),
 };

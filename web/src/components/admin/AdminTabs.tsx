@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Send } from 'lucide-react';
 import {
   adminApi,
@@ -22,9 +22,11 @@ const SUBMISSION_STATUS_FILTERS = ['new', 'reviewed', 'featured', 'archived', 'a
 export function SubmissionsTab({
   issues,
   onOpenIssue,
+  onPromoted,
 }: {
   issues: AdminIssueListItem[];
   onOpenIssue: (id: string) => void;
+  onPromoted?: () => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<string>('new');
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -32,22 +34,31 @@ export function SubmissionsTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [promoting, setPromoting] = useState<AdminSubmission | null>(null);
-  const [targetIssueId, setTargetIssueId] = useState<string>(issues[0]?.id || '');
+  const [targetIssueId, setTargetIssueId] = useState<string>(
+    () => (issues.find((i) => i.status === 'draft') || issues[0])?.id || '',
+  );
   const [targetType, setTargetType] = useState<'linkCard' | 'event' | 'project'>('linkCard');
   const [createDraftEvent, setCreateDraftEvent] = useState(false);
   const [promoBusy, setPromoBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [promotedIssueId, setPromotedIssueId] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const load = async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await adminApi.listSubmissions({ status: statusFilter, kind: kindFilter });
+      if (reqIdRef.current !== reqId) return;
       setItems(res.items);
     } catch (err) {
+      if (reqIdRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : 'Failed to load submissions.');
     } finally {
-      setLoading(false);
+      if (reqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -74,6 +85,7 @@ export function SubmissionsTab({
   const openPromote = (sub: AdminSubmission) => {
     setPromoting(sub);
     setNotice(null);
+    setPromotedIssueId(null);
     if (sub.kind === 'event') setTargetType('event');
     else if (sub.kind === 'project') setTargetType('project');
     else setTargetType('linkCard');
@@ -91,7 +103,9 @@ export function SubmissionsTab({
         createDraftEvent: targetType === 'event' ? createDraftEvent : false,
       });
       setNotice(`Promoted "${promoting.title}" to ${res.promotedRef}.`);
+      setPromotedIssueId(res.issueId || targetIssueId);
       setPromoting(null);
+      onPromoted?.();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Promotion failed.');
@@ -148,9 +162,18 @@ export function SubmissionsTab({
       {notice ? (
         <div
           role="status"
-          className="rounded-[0.6rem] border border-[var(--accent-strong)]/40 bg-[var(--secondary)] px-4 py-2.5 text-[0.88rem] text-[var(--ink)]"
+          className="rounded-[0.6rem] border border-[var(--accent-strong)]/40 bg-[var(--secondary)] px-4 py-2.5 text-[0.88rem] text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
         >
-          {notice}
+          <span>{notice}</span>
+          {promotedIssueId ? (
+            <button
+              type="button"
+              className="bg-transparent border-0 p-0 text-[var(--accent-strong)] font-semibold underline underline-offset-[3px] cursor-pointer"
+              onClick={() => onOpenIssue(promotedIssueId)}
+            >
+              Open issue
+            </button>
+          ) : null}
         </div>
       ) : null}
 

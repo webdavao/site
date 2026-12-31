@@ -183,6 +183,26 @@ export function IssueEditorView({
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
 
   const previewTimerRef = useRef<number | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
+
+  const cancelOpenAjangImport = useCallback(() => {
+    if (importAbortRef.current) {
+      importAbortRef.current.abort();
+      importAbortRef.current = null;
+    }
+    setImportingOA(false);
+    setImportingFeedUrl(null);
+  }, []);
+
+  const resetOpenAjangState = useCallback(() => {
+    cancelOpenAjangImport();
+    setOpenAjangInput('');
+    setImportError(null);
+    setImportWarnings([]);
+    setImportedNotice(null);
+    setDiscoveredFeed(null);
+    setDiscoveredFeedLinks([]);
+  }, [cancelOpenAjangImport]);
 
   const applyIssuePayload = useCallback((loaded: AdminIssuePayload) => {
     setIssue(loaded);
@@ -212,6 +232,7 @@ export function IssueEditorView({
 
   useEffect(() => {
     let active = true;
+    resetOpenAjangState();
     setLoading(true);
     setLoadError(null);
     adminApi
@@ -233,8 +254,9 @@ export function IssueEditorView({
       });
     return () => {
       active = false;
+      cancelOpenAjangImport();
     };
-  }, [issueId, applyIssuePayload, refreshPreview]);
+  }, [issueId, applyIssuePayload, refreshPreview, resetOpenAjangState, cancelOpenAjangImport]);
 
   // Debounced live preview on unsaved edits
   useEffect(() => {
@@ -337,6 +359,12 @@ export function IssueEditorView({
   const importOpenAjangUrl = async (rawUrl: string, fromPicker = false) => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return;
+    if (importAbortRef.current) {
+      importAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    importAbortRef.current = controller;
+
     if (fromPicker) {
       setImportingFeedUrl(trimmed);
     } else {
@@ -348,7 +376,8 @@ export function IssueEditorView({
     setImportWarnings([]);
     setImportedNotice(null);
     try {
-      const res = await adminApi.importOpenAjang(trimmed);
+      const res = await adminApi.importOpenAjang(trimmed, controller.signal);
+      if (importAbortRef.current !== controller) return;
       if (res.kind === 'feed') {
         setDiscoveredFeed(res.feed || null);
         setDiscoveredFeedLinks(res.discoveredFeeds || []);
@@ -386,10 +415,17 @@ export function IssueEditorView({
         markDirty();
       }
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
+      if (importAbortRef.current !== controller) return;
       setImportError(err instanceof Error ? err.message : 'OpenAjang import failed.');
     } finally {
-      setImportingOA(false);
-      setImportingFeedUrl(null);
+      if (importAbortRef.current === controller) {
+        importAbortRef.current = null;
+        setImportingOA(false);
+        setImportingFeedUrl(null);
+      }
     }
   };
 
@@ -903,7 +939,7 @@ export function IssueEditorView({
           </section>
 
           {/* Tech Events section */}
-          <section className="grid gap-3 pt-4 border-t border-[var(--border)]">
+          <section className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0">
             <h2 className="m-0 text-[1.15rem] font-bold">Tech events</h2>
 
             {/* Import from OpenAjang */}
@@ -918,23 +954,41 @@ export function IssueEditorView({
                   className={INPUT_CLS}
                   placeholder="Paste an event page URL, event.openajang.json, or events.atom feed"
                   value={openAjangInput}
-                  onChange={(e) => setOpenAjangInput(e.target.value)}
+                  onChange={(e) => {
+                    setOpenAjangInput(e.target.value);
+                    if (importError) setImportError(null);
+                    if (importWarnings.length > 0) setImportWarnings([]);
+                    if (importedNotice) setImportedNotice(null);
+                    if (discoveredFeed) setDiscoveredFeed(null);
+                    if (discoveredFeedLinks.length > 0) setDiscoveredFeedLinks([]);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !importingOA && importingFeedUrl === null) {
                       e.preventDefault();
                       void handleImportOpenAjang();
                     }
                   }}
                 />
-                <button
-                  type="button"
-                  className={`${BTN_SECONDARY} whitespace-nowrap`}
-                  disabled={importingOA || !openAjangInput.trim()}
-                  onClick={() => void handleImportOpenAjang()}
-                >
-                  <Download size={14} />
-                  {importingOA ? 'Importing…' : 'Import'}
-                </button>
+                {importingOA || importingFeedUrl !== null ? (
+                  <button
+                    type="button"
+                    className={`${BTN_SECONDARY} whitespace-nowrap`}
+                    onClick={cancelOpenAjangImport}
+                  >
+                    <X size={14} />
+                    Cancel
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`${BTN_SECONDARY} whitespace-nowrap`}
+                    disabled={!openAjangInput.trim()}
+                    onClick={() => void handleImportOpenAjang()}
+                  >
+                    <Download size={14} />
+                    Import
+                  </button>
+                )}
               </div>
 
               {importError ? (
@@ -955,6 +1009,10 @@ export function IssueEditorView({
                     <StatusPill tone="danger">Cancelled</StatusPill>
                   ) : importedNotice.status === 'postponed' ? (
                     <StatusPill tone="warn">Postponed</StatusPill>
+                  ) : importedNotice.status === 'rescheduled' ? (
+                    <StatusPill tone="warn">Rescheduled</StatusPill>
+                  ) : importedNotice.status === 'moved_online' ? (
+                    <StatusPill tone="warn">Moved online</StatusPill>
                   ) : null}
                   {importedNotice.registrationUrl ? (
                     <a
@@ -1261,7 +1319,7 @@ export function IssueEditorView({
           </section>
 
           {/* Built in Davao section */}
-          <section className="grid gap-3 pt-4 border-t border-[var(--border)]">
+          <section className="grid grid-cols-1 gap-3 pt-4 border-t border-[var(--border)] min-w-0">
             <h2 className="m-0 text-[1.15rem] font-bold">Built in Davao</h2>
 
             <div className="flex flex-wrap gap-2 min-w-0">
@@ -1293,11 +1351,11 @@ export function IssueEditorView({
             </div>
 
             {featuredIds.length > 0 ? (
-              <div className="rounded-[0.65rem] border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+              <div className="rounded-[0.65rem] border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)] min-w-0 overflow-hidden">
                 {featuredIds.map((pid, idx) => {
                   const proj = issue.availableProjects.find((p) => p.id === pid);
                   return (
-                    <div key={pid} className="p-3 flex items-center justify-between gap-2">
+                    <div key={pid} className="p-3 flex items-center justify-between gap-2 min-w-0">
                       <div className="min-w-0">
                         <p className="m-0 font-semibold text-[0.92rem] truncate">
                           {proj?.name || pid}
