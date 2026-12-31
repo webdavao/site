@@ -63,10 +63,10 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	registerAdminNewsletter(app, nlService, &openajangimport.Importer{AllowHTTP: true})
 	mux := newTestHandler(t, app)
 
-	// 1. robots.txt disallows /admin/
+	// 1. robots.txt disallows /admin (exact and subpaths).
 	robots := doRequest(t, mux, http.MethodGet, "/robots.txt", http.StatusOK)
-	if !strings.Contains(robots.Body.String(), "Disallow: /admin/") {
-		t.Fatalf("expected Disallow: /admin/ in robots.txt: %s", robots.Body.String())
+	if !strings.Contains(robots.Body.String(), "Disallow: /admin\n") {
+		t.Fatalf("expected Disallow: /admin in robots.txt: %s", robots.Body.String())
 	}
 
 	// 2. Unauthenticated access rejected with 401.
