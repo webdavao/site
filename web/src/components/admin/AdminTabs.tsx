@@ -20,6 +20,12 @@ import {
 
 const SUBMISSION_STATUS_FILTERS = ['new', 'reviewed', 'featured', 'archived', 'all'] as const;
 
+const SUBMISSION_SOURCE_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'community', label: 'Community' },
+  { id: 'editor', label: 'Mine' },
+] as const;
+
 const SUBSCRIBER_STATUS_FILTERS = [
   { id: 'attention', label: 'Needs attention' },
   { id: 'all', label: 'All' },
@@ -42,10 +48,29 @@ export function SubmissionsTab({
   onPromoted?: () => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<string>('new');
+  const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [items, setItems] = useState<AdminSubmission[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [saveLinkOpen, setSaveLinkOpen] = useState(false);
+  const [saveLinkBusy, setSaveLinkBusy] = useState(false);
+  const [saveLinkError, setSaveLinkError] = useState<string | null>(null);
+  const [saveLinkForm, setSaveLinkForm] = useState<{
+    url: string;
+    kind: 'link' | 'project' | 'event' | 'idea';
+    title: string;
+    description: string;
+    whenLabel: string;
+    locationLabel: string;
+  }>({
+    url: '',
+    kind: 'link',
+    title: '',
+    description: '',
+    whenLabel: '',
+    locationLabel: '',
+  });
   const [promoting, setPromoting] = useState<AdminSubmission | null>(null);
   const [createdDrafts, setCreatedDrafts] = useState<AdminIssueListItem[]>([]);
   const [creatingDraft, setCreatingDraft] = useState(false);
@@ -82,17 +107,25 @@ export function SubmissionsTab({
     [availableIssues, targetIssueId],
   );
 
-  const load = async () => {
+  const load = async (
+    nextStatus = statusFilter,
+    nextKind = kindFilter,
+    nextSource = sourceFilter,
+  ) => {
     const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await adminApi.listSubmissions({ status: statusFilter, kind: kindFilter });
+      const res = await adminApi.listSubmissions({
+        status: nextStatus,
+        kind: nextKind,
+        source: nextSource,
+      });
       if (reqIdRef.current !== reqId) return;
       setItems(res.items);
     } catch (err) {
       if (reqIdRef.current !== reqId) return;
-      setError(err instanceof Error ? err.message : 'Failed to load submissions.');
+      setError(err instanceof Error ? err.message : 'Failed to load inbox items.');
     } finally {
       if (reqIdRef.current === reqId) {
         setLoading(false);
@@ -101,17 +134,61 @@ export function SubmissionsTab({
   };
 
   useEffect(() => {
-    void load();
-  }, [statusFilter, kindFilter]);
+    void load(statusFilter, kindFilter, sourceFilter);
+  }, [statusFilter, kindFilter, sourceFilter]);
 
   useEffect(() => {
-    if (!promoting) return;
+    if (!promoting && !saveLinkOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPromoting(null);
+      if (e.key !== 'Escape') return;
+      if (promoting) setPromoting(null);
+      if (saveLinkOpen) setSaveLinkOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [promoting]);
+  }, [promoting, saveLinkOpen]);
+
+  const openSaveLinkModal = () => {
+    setSaveLinkError(null);
+    setSaveLinkForm({
+      url: '',
+      kind: 'link',
+      title: '',
+      description: '',
+      whenLabel: '',
+      locationLabel: '',
+    });
+    setSaveLinkOpen(true);
+  };
+
+  const handleSaveLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaveLinkBusy(true);
+    setSaveLinkError(null);
+    try {
+      const created = await adminApi.createSavedLink({
+        url: saveLinkForm.url.trim(),
+        kind: saveLinkForm.kind,
+        title: saveLinkForm.title.trim(),
+        description: saveLinkForm.description.trim(),
+        whenLabel: saveLinkForm.kind === 'event' ? saveLinkForm.whenLabel.trim() : '',
+        locationLabel: saveLinkForm.kind === 'event' ? saveLinkForm.locationLabel.trim() : '',
+      });
+      setSaveLinkOpen(false);
+      setNotice(`Saved "${created.title}" to Inbox.`);
+      const nextStatus = statusFilter !== 'new' && statusFilter !== 'all' ? 'new' : statusFilter;
+      const nextSource = sourceFilter === 'community' ? 'editor' : sourceFilter;
+      const nextKind = kindFilter !== 'all' && kindFilter !== created.kind ? 'all' : kindFilter;
+      setStatusFilter(nextStatus);
+      setSourceFilter(nextSource);
+      setKindFilter(nextKind);
+      await load(nextStatus, nextKind, nextSource);
+    } catch (err) {
+      setSaveLinkError(err instanceof Error ? err.message : 'Could not save link.');
+    } finally {
+      setSaveLinkBusy(false);
+    }
+  };
 
   const openPromote = (sub: AdminSubmission) => {
     const hasUrl = Boolean(sub.url?.trim());
@@ -243,45 +320,77 @@ export function SubmissionsTab({
     <div className="grid gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="grid gap-1">
-          <h1 className="m-0 text-[1.5rem] font-bold">Submissions</h1>
+          <h1 className="m-0 text-[1.5rem] font-bold">Inbox</h1>
           <p className="m-0 text-[0.9rem] text-[var(--ink-muted)]">
-            Triage community projects, events, and workshop ideas into issue drafts.
+            Community tips and your own saved links, ready to promote into any issue.
           </p>
         </div>
 
-        <select
-          className={SELECT_CLS}
-          aria-label="Filter submissions by kind"
-          value={kindFilter}
-          onChange={(e) => setKindFilter(e.target.value)}
-        >
-          <option value="all">All kinds</option>
-          <option value="project">Projects</option>
-          <option value="event">Events</option>
-          <option value="idea">Ideas</option>
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className={SELECT_CLS}
+            aria-label="Filter inbox by kind"
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+          >
+            <option value="all">All kinds</option>
+            <option value="link">Links</option>
+            <option value="project">Projects</option>
+            <option value="event">Events</option>
+            <option value="idea">Ideas</option>
+          </select>
+
+          <button type="button" className={BTN_PRIMARY} onClick={openSaveLinkModal}>
+            <Plus size={15} />
+            Save link
+          </button>
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter by status">
-        {SUBMISSION_STATUS_FILTERS.map((st) => {
-          const active = statusFilter === st;
-          return (
-            <button
-              key={st}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-full border text-[0.82rem] font-semibold capitalize cursor-pointer ${
-                active
-                  ? 'bg-[var(--secondary)] text-[var(--accent-strong)] border-[var(--accent-strong)]'
-                  : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
-              }`}
-            >
-              {st}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter by status">
+          {SUBMISSION_STATUS_FILTERS.map((st) => {
+            const active = statusFilter === st;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1.5 rounded-full border text-[0.82rem] font-semibold capitalize cursor-pointer ${
+                  active
+                    ? 'bg-[var(--secondary)] text-[var(--accent-strong)] border-[var(--accent-strong)]'
+                    : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {st}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by source">
+          {SUBMISSION_SOURCE_FILTERS.map((src) => {
+            const active = sourceFilter === src.id;
+            return (
+              <button
+                key={src.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSourceFilter(src.id)}
+                className={`px-2.5 py-1 rounded-full border text-[0.78rem] font-semibold cursor-pointer ${
+                  active
+                    ? 'bg-[var(--secondary)] text-[var(--accent-strong)] border-[var(--accent-strong)]'
+                    : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {src.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {notice ? (
@@ -328,6 +437,9 @@ export function SubmissionsTab({
                   <div className="grid gap-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusPill>{sub.kind}</StatusPill>
+                      <StatusPill tone={sub.source === 'editor' ? 'good' : 'neutral'}>
+                        {sub.source === 'editor' ? 'Mine' : 'Community'}
+                      </StatusPill>
                       <StatusPill tone={sub.status === 'featured' ? 'good' : 'neutral'}>
                         {sub.status}
                       </StatusPill>
@@ -465,9 +577,9 @@ export function SubmissionsTab({
                       </button>
                     </div>
                   </div>
-                ) : (
+                ) : sub.description ? (
                   <p className="m-0 text-[0.9rem] text-[var(--ink-muted)]">{sub.description}</p>
-                )}
+                ) : null}
 
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[0.82rem] text-[var(--ink-muted)]">
                   {sub.url ? (
@@ -492,6 +604,166 @@ export function SubmissionsTab({
           })}
         </div>
       )}
+
+      {saveLinkOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="save-link-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSaveLinkOpen(false);
+          }}
+        >
+          <form
+            onSubmit={(e) => void handleSaveLink(e)}
+            className="w-full max-w-[30rem] rounded-[0.85rem] border border-[var(--border)] bg-[var(--bg)] p-5 grid gap-4"
+          >
+            <div className="grid gap-1">
+              <h2 id="save-link-dialog-title" className="m-0 text-[1.2rem] font-bold">
+                Save link
+              </h2>
+              <p className="m-0 text-[0.86rem] text-[var(--ink-muted)]">
+                Stash a link, project, event, or idea for a future issue. No alert email is sent.
+              </p>
+            </div>
+
+            <div className="grid sm:grid-cols-[1fr_130px] gap-3">
+              <div>
+                <label className={LABEL_CLS} htmlFor="save-link-url">
+                  URL{saveLinkForm.kind === 'idea' ? ' (optional)' : ''}
+                </label>
+                <input
+                  id="save-link-url"
+                  type="url"
+                  autoFocus
+                  required={saveLinkForm.kind !== 'idea'}
+                  placeholder="https://..."
+                  className={INPUT_CLS}
+                  value={saveLinkForm.url}
+                  onChange={(e) => {
+                    setSaveLinkForm({ ...saveLinkForm, url: e.target.value });
+                    setSaveLinkError(null);
+                  }}
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS} htmlFor="save-link-kind">
+                  Kind
+                </label>
+                <select
+                  id="save-link-kind"
+                  className={`${SELECT_CLS} w-full`}
+                  value={saveLinkForm.kind}
+                  onChange={(e) =>
+                    setSaveLinkForm({
+                      ...saveLinkForm,
+                      kind: e.target.value as 'link' | 'project' | 'event' | 'idea',
+                    })
+                  }
+                >
+                  <option value="link">Link</option>
+                  <option value="project">Project</option>
+                  <option value="event">Event</option>
+                  <option value="idea">Idea</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className={LABEL_CLS} htmlFor="save-link-title">
+                Title (optional)
+              </label>
+              <input
+                id="save-link-title"
+                type="text"
+                maxLength={160}
+                placeholder="Defaults to hostname/path from URL"
+                className={INPUT_CLS}
+                value={saveLinkForm.title}
+                onChange={(e) => setSaveLinkForm({ ...saveLinkForm, title: e.target.value })}
+              />
+            </div>
+
+            {saveLinkForm.kind === 'event' ? (
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={LABEL_CLS} htmlFor="save-link-when">
+                    When (optional)
+                  </label>
+                  <input
+                    id="save-link-when"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Sat, Jan 23 · 6:00 PM PHT"
+                    className={INPUT_CLS}
+                    value={saveLinkForm.whenLabel}
+                    onChange={(e) =>
+                      setSaveLinkForm({ ...saveLinkForm, whenLabel: e.target.value })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLS} htmlFor="save-link-loc">
+                    Location (optional)
+                  </label>
+                  <input
+                    id="save-link-loc"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Davao City or Online"
+                    className={INPUT_CLS}
+                    value={saveLinkForm.locationLabel}
+                    onChange={(e) =>
+                      setSaveLinkForm({ ...saveLinkForm, locationLabel: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            <div>
+              <label className={LABEL_CLS} htmlFor="save-link-note">
+                Note (optional)
+              </label>
+              <textarea
+                id="save-link-note"
+                rows={2}
+                maxLength={2000}
+                placeholder="Why this is worth sharing in an upcoming issue."
+                className={TEXTAREA_CLS}
+                value={saveLinkForm.description}
+                onChange={(e) =>
+                  setSaveLinkForm({ ...saveLinkForm, description: e.target.value })
+                }
+              />
+            </div>
+
+            {saveLinkError ? (
+              <div
+                role="alert"
+                className="rounded-[0.55rem] border border-[var(--danger)] px-3 py-2 text-[0.84rem] text-[var(--danger)]"
+              >
+                {saveLinkError}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                className={BTN_SECONDARY}
+                onClick={() => setSaveLinkOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className={BTN_PRIMARY} disabled={saveLinkBusy}>
+                <Plus size={14} />
+                {saveLinkBusy ? 'Saving…' : 'Save link'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
 
       {promoting ? (
         <div

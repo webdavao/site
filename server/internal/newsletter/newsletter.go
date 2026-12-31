@@ -987,6 +987,7 @@ func (s *Service) Submit(ctx context.Context, app core.App, clientIP string, req
 
 	record := core.NewRecord(col)
 	record.Set("kind", kind)
+	record.Set("source", "community")
 	record.Set("title", title)
 	record.Set("url", rawURL)
 	record.Set("location_label", locationLabel)

@@ -90,6 +90,7 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 	registerEmailMedia(app)
 	registerNewsletterEmail(app, nlService)
 	registerAdminNewsletter(app, nlService, &openajang.Resolver{AllowHTTP: true})
+	registerSubmissions(app, nlService)
 	mux := newTestHandler(t, app)
 
 	// 1. robots.txt disallows /admin (exact and subpaths).
@@ -377,5 +378,48 @@ func TestAdminNewsletterAPIWorkflow(t *testing.T) {
 				t.Errorf("availableEvent %q still has raw RFC3339 whenLabel %q", ev.Title, ev.WhenLabel)
 			}
 		}
+	}
+
+	// 17. Editor-curated saved link (no alert email, source=editor, fallback title, filterable, promotes to linkCard).
+	callsBeforeSaveLink := len(resendMock.Calls())
+	savedLinkRec := doCookie(http.MethodPost, "/api/admin/newsletter/submissions", `{"url":"https://www.css-tricks.example/grid-subgrid","kind":"link"}`, true)
+	if savedLinkRec.Code != http.StatusCreated {
+		t.Fatalf("POST /submissions editor link = %d: %s", savedLinkRec.Code, savedLinkRec.Body.String())
+	}
+	var savedLink struct {
+		ID     string `json:"id"`
+		Source string `json:"source"`
+		Kind   string `json:"kind"`
+		Title  string `json:"title"`
+	}
+	if err := json.Unmarshal(savedLinkRec.Body.Bytes(), &savedLink); err != nil {
+		t.Fatal(err)
+	}
+	if savedLink.Source != "editor" || savedLink.Kind != "link" || savedLink.Title != "css-tricks.example/grid-subgrid" {
+		t.Fatalf("unexpected saved link: %+v", savedLink)
+	}
+	if len(resendMock.Calls()) != callsBeforeSaveLink {
+		t.Fatalf("editor-curated saved link must NOT send alert email, got %d new Resend calls", len(resendMock.Calls())-callsBeforeSaveLink)
+	}
+	editorList := doCookie(http.MethodGet, "/api/admin/newsletter/submissions?source=editor", "", false)
+	if editorList.Code != http.StatusOK || !strings.Contains(editorList.Body.String(), savedLink.ID) {
+		t.Fatalf("GET /submissions?source=editor = %d: %s", editorList.Code, editorList.Body.String())
+	}
+	commList := doCookie(http.MethodGet, "/api/admin/newsletter/submissions?source=community", "", false)
+	if commList.Code != http.StatusOK || strings.Contains(commList.Body.String(), savedLink.ID) {
+		t.Fatalf("GET /submissions?source=community leaked editor link: %s", commList.Body.String())
+	}
+	promoLink := doCookie(http.MethodPost, "/api/admin/newsletter/submissions/"+savedLink.ID+"/promote", `{"target":"linkCard","issueId":"`+created.ID+`"}`, true)
+	if promoLink.Code != http.StatusOK || !strings.Contains(promoLink.Body.String(), `"target":"linkCard"`) {
+		t.Fatalf("promote editor link = %d: %s", promoLink.Code, promoLink.Body.String())
+	}
+
+	// 18. Public POST /api/submit rejects kind=link.
+	pubLinkReq := httptest.NewRequest(http.MethodPost, "/api/submit", strings.NewReader(`{"kind":"link","title":"Nope","url":"https://nope.example","description":"Should be rejected publicly."}`))
+	pubLinkReq.Header.Set("Content-Type", "application/json")
+	pubLinkRec := httptest.NewRecorder()
+	mux.ServeHTTP(pubLinkRec, pubLinkReq)
+	if pubLinkRec.Code != http.StatusBadRequest {
+		t.Fatalf("public POST /api/submit kind=link = %d, want 400: %s", pubLinkRec.Code, pubLinkRec.Body.String())
 	}
 }

@@ -185,7 +185,8 @@ export interface AdminPreviewResponse {
 
 export interface AdminSubmission {
   id: string;
-  kind: 'project' | 'event' | 'idea';
+  kind: 'link' | 'project' | 'event' | 'idea';
+  source: 'community' | 'editor';
   title: string;
   url: string;
   locationLabel: string;
@@ -440,15 +441,28 @@ export const adminApi = {
       body: JSON.stringify({}),
     }),
 
-  listSubmissions: (params?: { kind?: string; status?: string }) => {
+  listSubmissions: (params?: { kind?: string; status?: string; source?: string }) => {
     const q = new URLSearchParams();
     if (params?.kind && params.kind !== 'all') q.set('kind', params.kind);
     if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.source && params.source !== 'all') q.set('source', params.source);
     const qs = q.toString();
     return adminFetch<{ items: AdminSubmission[] }>(
       `/api/admin/newsletter/submissions${qs ? `?${qs}` : ''}`,
     );
   },
+  createSavedLink: (payload: {
+    url?: string;
+    kind?: 'link' | 'project' | 'event' | 'idea';
+    title?: string;
+    description?: string;
+    whenLabel?: string;
+    locationLabel?: string;
+  }) =>
+    adminFetch<AdminSubmission>('/api/admin/newsletter/submissions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   updateSubmission: (
     id: string,
     patch: {
