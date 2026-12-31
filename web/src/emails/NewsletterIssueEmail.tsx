@@ -95,6 +95,7 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
   const issueLabel = `Issue #${String(issueNumber).padStart(2, '0')}`;
   const dateLabel = publishedDateLabel || publishedAt || '';
   const doc = normalizeIssueDocument(document, intro, picks);
+  const lastBlockIsDivider = doc.blocks.at(-1)?.type === 'divider';
 
   return (
     <EmailLayout
@@ -131,7 +132,7 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
 
       {events.length > 0 ? (
         <Section className="mt-[20px]">
-          <Hr className="my-[16px] border-[#D4E6D6]" />
+          {!lastBlockIsDivider ? <Hr className="my-[16px] border-[#D4E6D6]" /> : null}
           <Heading as="h2" className="m-0 mb-[12px] text-[18px] leading-[24px] font-bold text-[#16321D]">
             Tech events
           </Heading>
@@ -211,7 +212,9 @@ export const NewsletterIssueEmail: EmailComponent<NewsletterIssueEmailProps> = (
 
       {featuredProjects.length > 0 ? (
         <Section className="mt-[20px]">
-          <Hr className="my-[16px] border-[#D4E6D6]" />
+          {events.length > 0 || !lastBlockIsDivider ? (
+            <Hr className="my-[16px] border-[#D4E6D6]" />
+          ) : null}
           <Heading as="h2" className="m-0 mb-[12px] text-[18px] leading-[24px] font-bold text-[#16321D]">
             Built in Davao
           </Heading>
