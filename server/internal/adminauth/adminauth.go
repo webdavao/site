@@ -193,7 +193,13 @@ func parseOriginString(raw string) (scheme string, host string, ok bool) {
 	if scheme != "http" && scheme != "https" {
 		return "", "", false
 	}
-	return scheme, strings.ToLower(u.Host), true
+	host = strings.ToLower(u.Host)
+	if (scheme == "https" && strings.HasSuffix(host, ":443")) || (scheme == "http" && strings.HasSuffix(host, ":80")) {
+		if h, p, err := net.SplitHostPort(host); err == nil && ((scheme == "https" && p == "443") || (scheme == "http" && p == "80")) {
+			host = h
+		}
+	}
+	return scheme, host, true
 }
 
 func isLocalHost(hostport string) bool {

@@ -52,3 +52,30 @@ func TestConvertWebPBytesToPNG(t *testing.T) {
 		t.Fatal("expected error for invalid WebP input")
 	}
 }
+
+func TestConvertWebPToPNGRejectsOversizedAndBombInputs(t *testing.T) {
+	// Input exceeding MaxWebPInputBytes rejected before decoding.
+	oversized := make([]byte, MaxWebPInputBytes+1)
+	if _, err := ConvertWebPBytesToPNG(oversized); err == nil {
+		t.Fatal("expected error for oversized WebP input")
+	}
+
+	// Crafted VP8X header claiming 5000x5000 pixels (exceeds MaxImageDimension / MaxImagePixels).
+	bomb := make([]byte, 30)
+	copy(bomb[0:4], "RIFF")
+	bomb[4] = 22 // file size - 8
+	copy(bomb[8:12], "WEBP")
+	copy(bomb[12:16], "VP8X")
+	bomb[16] = 10 // chunk payload size
+	// width - 1 = 4999 (0x001387 LE)
+	bomb[24] = 0x87
+	bomb[25] = 0x13
+	bomb[26] = 0x00
+	// height - 1 = 4999 (0x001387 LE)
+	bomb[27] = 0x87
+	bomb[28] = 0x13
+	bomb[29] = 0x00
+	if _, err := ConvertWebPBytesToPNG(bomb); err == nil {
+		t.Fatal("expected decompression bomb guard to reject 5000x5000 WebP")
+	}
+}

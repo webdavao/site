@@ -110,8 +110,10 @@ func registerEmailMedia(app core.App) {
 			}
 
 			cacheControl := "public, max-age=86400"
-			if isSuperuser && ((collection == "events" && !record.GetBool("published")) || (collection == "newsletter_issues" && record.GetString("status") != "published")) {
+			isPrivateDraft := isSuperuser && ((collection == "events" && !record.GetBool("published")) || (collection == "newsletter_issues" && record.GetString("status") != "published"))
+			if isPrivateDraft {
 				cacheControl = "private, no-store"
+				e.Response.Header().Set("Vary", "Cookie, Authorization")
 			}
 
 			cacheKey := collection + "/" + recordID + "/" + filename

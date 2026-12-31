@@ -170,6 +170,15 @@ func TestAuthenticateAndCSRFValidation(t *testing.T) {
 		t.Fatalf("expected CSRF pass for matching PUBLIC_ORIGIN, got %v", err)
 	}
 
+	// Cookie POST matching PUBLIC_ORIGIN with explicit default :443 port succeeds.
+	re = makeEvent(http.MethodPost, "webdavao.org", map[string]string{
+		CSRFHeader: CSRFHeaderValue,
+		"Origin":   "https://webdavao.org:443",
+	}, &cookie)
+	if err := ValidateCSRF(re); err != nil {
+		t.Fatalf("expected CSRF pass for default port :443, got %v", err)
+	}
+
 	// Cookie POST matching Referer when Origin absent succeeds.
 	re = makeEvent(http.MethodPatch, "webdavao.org", map[string]string{
 		CSRFHeader: CSRFHeaderValue,

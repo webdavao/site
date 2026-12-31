@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/webdavao/site/server/internal/issuedoc"
 	"github.com/webdavao/site/server/internal/timeutil"
@@ -35,7 +36,18 @@ var (
 	ErrInvalidDocument = errors.New("invalid openajang event document")
 )
 
-var cgnatRange = mustParseCIDR("100.64.0.0/10")
+var blockedCIDRs = []*net.IPNet{
+	mustParseCIDR("100.64.0.0/10"),   // RFC 6598 CGNAT
+	mustParseCIDR("192.0.0.0/24"),   // IETF protocol assignments
+	mustParseCIDR("192.0.2.0/24"),   // TEST-NET-1
+	mustParseCIDR("198.18.0.0/15"),  // Benchmarking
+	mustParseCIDR("198.51.100.0/24"), // TEST-NET-2
+	mustParseCIDR("203.0.113.0/24"), // TEST-NET-3
+	mustParseCIDR("240.0.0.0/4"),    // Reserved for future use
+	mustParseCIDR("100::/64"),       // Discard-only IPv6
+	mustParseCIDR("64:ff9b::/96"),   // NAT64 well-known prefix (embeds IPv4)
+	mustParseCIDR("64:ff9b:1::/48"), // NAT64 local-use prefix
+}
 
 func mustParseCIDR(s string) *net.IPNet {
 	_, n, err := net.ParseCIDR(s)
@@ -93,8 +105,12 @@ func IsBlockedIP(ip net.IP) bool {
 		return true
 	}
 	if v4 := ip.To4(); v4 != nil {
-		// Carrier-grade NAT (RFC 6598) and 0.0.0.0/8.
-		if cgnatRange.Contains(v4) || v4[0] == 0 {
+		if v4[0] == 0 {
+			return true
+		}
+	}
+	for _, n := range blockedCIDRs {
+		if n.Contains(ip) {
 			return true
 		}
 	}
@@ -115,7 +131,7 @@ func (imp *Importer) validateTargetURL(ctx context.Context, rawURL string) (*url
 		return nil, fmt.Errorf("%w: only https:// URLs are allowed", ErrInvalidURL)
 	}
 
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" {
 		return nil, fmt.Errorf("%w: missing hostname", ErrInvalidURL)
 	}
@@ -372,8 +388,9 @@ func ParseDocument(data []byte, sourceURL string) (DraftEvent, error) {
 	}
 
 	note := strings.TrimSpace(doc.Summary)
-	if len(note) > 280 {
-		note = strings.TrimSpace(note[:277]) + "..."
+	if utf8.RuneCountInString(note) > 280 {
+		runes := []rune(note)
+		note = strings.TrimSpace(string(runes[:277])) + "..."
 	}
 
 	return DraftEvent{

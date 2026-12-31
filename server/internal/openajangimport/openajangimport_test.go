@@ -28,6 +28,12 @@ func TestIsBlockedIP(t *testing.T) {
 		"fd00:ec2::254",
 		"::ffff:127.0.0.1",
 		"::ffff:169.254.169.254",
+		"192.0.2.1",
+		"198.18.0.1",
+		"240.0.0.1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::169.254.169.254",
+		"100::1",
 	}
 	for _, raw := range blocked {
 		ip := net.ParseIP(raw)
@@ -61,7 +67,9 @@ func TestImporterSSRFRejections(t *testing.T) {
 		{"private rfc1918", "https://10.0.0.1/event.openajang.json"},
 		{"loopback ipv6", "https://[::1]/event.openajang.json"},
 		{"localhost hostname", "https://localhost/event.openajang.json"},
+		{"localhost trailing dot", "https://localhost./event.openajang.json"},
 		{"metadata hostname", "https://metadata.google.internal/computeMetadata/v1/"},
+		{"metadata trailing dot", "https://metadata.google.internal./computeMetadata/v1/"},
 		{"file scheme", "file:///etc/passwd"},
 		{"userinfo", "https://user:pass@example.com/event.openajang.json"},
 	}
@@ -179,5 +187,16 @@ func TestImporterValidAndInvalidPayloads(t *testing.T) {
 	// Oversized payload rejected.
 	if _, err := imp.Import(context.Background(), srv.URL+"/huge"); err == nil {
 		t.Fatal("expected error for oversized payload")
+	}
+
+	// Multi-byte UTF-8 summary truncation remains valid UTF-8.
+	longSummary := strings.Repeat("₱", 290)
+	utf8Doc := `{"type":"event","title":"UTF-8 Test","url":"https://a.example","starts_at":"2027-01-10","summary":"` + longSummary + `"}`
+	parsed, err := ParseDocument([]byte(utf8Doc), "https://a.example/event.openajang.json")
+	if err != nil {
+		t.Fatalf("ParseDocument failed: %v", err)
+	}
+	if !strings.HasSuffix(parsed.Note, "...") || strings.ContainsRune(parsed.Note, '\uFFFD') {
+		t.Fatalf("expected clean UTF-8 truncation, got %q", parsed.Note)
 	}
 }
