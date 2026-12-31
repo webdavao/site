@@ -359,12 +359,14 @@ func TestPreflight(t *testing.T) {
 	}
 
 	wantWarnings := map[string]bool{
-		"html_near_clip_limit":  false,
-		"missing_email_subject": false,
-		"empty_reply_to":        false,
-		"missing_published_at":  false,
+		"html_near_clip_limit": false,
+		"empty_reply_to":       false,
+		"missing_published_at": false,
 	}
 	for _, w := range br.Warnings {
+		if w.Code == "missing_email_subject" {
+			t.Errorf("did not expect missing_email_subject warning when emailSubject is omitted: %+v", br.Warnings)
+		}
 		if _, ok := wantWarnings[w.Code]; ok {
 			wantWarnings[w.Code] = true
 		}

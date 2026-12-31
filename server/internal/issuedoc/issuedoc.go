@@ -475,9 +475,6 @@ func Preflight(input PreflightInput) PreflightReport {
 	if len(input.Events) == 0 {
 		addWarning("no_events", "No tech events are attached to this issue.", "")
 	}
-	if strings.TrimSpace(input.EmailSubject) == "" {
-		addWarning("missing_email_subject", "No custom email subject override is set; the default issue subject will be used.", "")
-	}
 	if strings.TrimSpace(input.ReplyTo) == "" {
 		addWarning("empty_reply_to", "Reply-to email is empty; replies may not reach an active inbox.", "")
 	}
